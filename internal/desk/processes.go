@@ -100,6 +100,27 @@ func (a *App) applyLaunchDefaults(spec api.Launch) api.Launch {
 	return spec
 }
 
+// validateOwnedArgsAndEnv refuses arguments and environment keys the
+// manager owns. The launch pipeline and profile saves share it so a
+// profile that could never launch is rejected when it is written.
+func validateOwnedArgsAndEnv(spec api.Launch) error {
+	blocked := map[string]bool{"-m": true, "--model": true, "-a": true, "--alias": true, "--host": true, "--port": true, "-hf": true, "--hf-repo": true, "--models-preset": true, "--models-dir": true}
+	for _, arg := range spec.Args {
+		if blocked[strings.SplitN(arg, "=", 2)[0]] {
+			return fmt.Errorf("%s is managed by opentambo", arg)
+		}
+	}
+	for key, value := range spec.Env {
+		if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
+			return errors.New("invalid environment variable")
+		}
+		if strings.HasPrefix(key, "LLAMA_ARG_") {
+			return errors.New("use launch arguments instead of LLAMA_ARG_* overrides")
+		}
+	}
+	return nil
+}
+
 // launchResolved runs the full validated launch pipeline for an
 // already-decoded spec. The HTTP handler and configured profile autostart
 // (#17) share it so every child gets identical validation, operator env
@@ -150,19 +171,8 @@ func (a *App) launchResolved(spec api.Launch) (*Run, error) {
 		}
 	}
 	// These arguments belong to the manager so health checks and displayed model stay accurate.
-	blocked := map[string]bool{"-m": true, "--model": true, "-a": true, "--alias": true, "--host": true, "--port": true, "-hf": true, "--hf-repo": true, "--models-preset": true, "--models-dir": true}
-	for _, arg := range spec.Args {
-		if blocked[strings.SplitN(arg, "=", 2)[0]] {
-			return nil, fmt.Errorf("%s is managed by opentambo", arg)
-		}
-	}
-	for key, value := range spec.Env {
-		if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
-			return nil, errors.New("invalid environment variable")
-		}
-		if strings.HasPrefix(key, "LLAMA_ARG_") {
-			return nil, errors.New("use launch arguments instead of LLAMA_ARG_* overrides")
-		}
+	if err := validateOwnedArgsAndEnv(spec); err != nil {
+		return nil, err
 	}
 	args := []string{"--model", model, "--ctx-size", strconv.Itoa(spec.Context), "--n-gpu-layers", strconv.Itoa(spec.GPULayers)}
 	if cachePrep != nil {

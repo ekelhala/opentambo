@@ -583,53 +583,6 @@ func TestAutostartOneFailureDoesNotBlockOthers(t *testing.T) {
 	}
 }
 
-func TestAutostartConfiguredYAMLRunsBeforeSavedProfiles(t *testing.T) {
-	// Coexistence: when this plan ships before the system-only YAML cutover,
-	// enabled YAML profiles still run first; a saved profile colliding with
-	// a YAML alias or port is reported and keeps its preference.
-	cfg := &config.Effective{
-		Launch: config.LaunchPolicy{ContextSize: config.DefaultContextSize, GPULayers: config.DefaultGPULayers, Args: []string{}, Env: map[string]string{}},
-		Profiles: map[string]config.EffectiveProfile{
-			"yaml-first": {Name: "collide", Model: "shared.gguf", Port: 18317, Autostart: true, Context: 8192, GPULayers: 0, Args: []string{}, Env: map[string]string{}},
-		},
-	}
-	dir := t.TempDir()
-	mk := func() *App {
-		a, err := NewWithConfig(filepath.Join(dir, "models"), fakeChildBinary(t), filepath.Join(dir, "data"), 2, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(a.Close)
-		return a
-	}
-	a := mk()
-	writeShelfModel(t, a, "shared.gguf")
-	// Save a UI profile that would collide (same name and port). The launch
-	// itself is refused for the alias clash, so stage the profile directly.
-	if err := saveProfileDirect(a, "collide", "shared.gguf", 18317); err != nil {
-		t.Fatal(err)
-	}
-	a.Close()
-
-	b := mk()
-	b.AutostartConfigured()
-	b.AutostartSaved()
-	runs := runningRuns(getState(t, b))
-	if len(runs) != 1 {
-		t.Fatalf("expected exactly the YAML profile to run: %+v", runs)
-	}
-	if runs[0].Launch.Name != "collide" {
-		t.Fatalf("unexpected winner: %+v", runs[0].Launch)
-	}
-	if p, ok := findProfile(t, getState(t, b), "collide"); !ok || !p.Autostart {
-		t.Fatalf("colliding saved profile must retain its preference: %+v %v", p, ok)
-	}
-	// The panel and history remain fully functional.
-	if rec := request(t, b, "GET", "/api/state", ""); rec.Code != 200 {
-		t.Fatal("panel must stay reachable")
-	}
-}
-
 func saveProfileDirect(a *App, name, model string, port int) error {
 	intent := &launchIntent{autostart: true, hasFlag: true}
 	result := a.applyLaunchIntent(intent, api.Launch{

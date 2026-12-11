@@ -2,7 +2,6 @@ package desk
 
 import (
 	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,71 +203,5 @@ func TestCacheEnabledDefaultInjectsPromptCache(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(run.Command, " "), "--slot-save-path") {
 		t.Errorf("cache slot dir not passed to child: %v", run.Command)
-	}
-}
-
-func TestAutostartConfiguredProfileWithCache(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "fake-llama-server")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 1; done\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	cfg := &config.Effective{
-		Cache: config.CachePolicy{Enabled: true, MaxNamespace: 4 << 20, MaxEntry: 1 << 20, TTLSec: 60},
-		Profiles: map[string]config.EffectiveProfile{
-			"cached": {
-				Name: "cached", Model: "test.gguf", Port: 18470, Autostart: true,
-				Context: 2048, GPULayers: 0,
-				Cache: config.CachePolicy{Enabled: true, MaxNamespace: 4 << 20, MaxEntry: 1 << 20, TTLSec: 60},
-			},
-		},
-	}
-	a := configApp(t, binary, cfg)
-	writeArchitectureGGUF(t, filepath.Join(a.models, "test.gguf"), "llama")
-	a.AutostartConfigured()
-	rec := request(t, a, "GET", "/api/state", "")
-	var state api.State
-	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil {
-		t.Fatal(err)
-	}
-	if len(state.Runs) != 1 {
-		t.Fatalf("expected one autostart run, got %+v", state.Runs)
-	}
-	pc := state.Runs[0].Launch.PromptCache
-	if pc == nil || !pc.Enabled || pc.MaxBytes != 4<<20 || pc.TTLSeconds != 60 {
-		t.Fatalf("profile cache policy not applied: %+v", pc)
-	}
-}
-
-func TestAutostartConfiguredLaunchesProfiles(t *testing.T) {
-	binary := filepath.Join(t.TempDir(), "fake-llama-server")
-	if err := os.WriteFile(binary, []byte("#!/bin/sh\ntrap 'exit 0' TERM\necho ready\nwhile :; do sleep 1; done\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	cfg := &config.Effective{
-		Launch: config.LaunchPolicy{ContextSize: config.DefaultContextSize, GPULayers: config.DefaultGPULayers},
-		Cache:  config.CachePolicy{MaxNamespace: 4 << 20, MaxEntry: 1 << 20},
-		Profiles: map[string]config.EffectiveProfile{
-			"beta":  {Name: "beta", Model: "test.gguf", Port: 18441, Autostart: true, Context: 2048, GPULayers: 1},
-			"alpha": {Name: "alpha", Model: "test.gguf", Port: 18440, Context: 2048, GPULayers: 1},
-			// A missing model must fail only this profile, not the manager.
-			"broken": {Name: "broken", Model: "missing.gguf", Port: 18442, Autostart: true, Context: 2048, GPULayers: 1},
-		},
-	}
-	a := configApp(t, binary, cfg)
-	_ = os.WriteFile(filepath.Join(a.models, "test.gguf"), []byte("GGUFtest"), 0640)
-	a.AutostartConfigured()
-	rec := request(t, a, "GET", "/api/state", "")
-	if rec.Code != http.StatusOK {
-		t.Fatal(rec.Body.String())
-	}
-	var state api.State
-	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil {
-		t.Fatal(err)
-	}
-	if len(state.Runs) != 1 || state.Runs[0].Launch.Name != "beta" {
-		t.Fatalf("expected only the autostart profile running, got %+v", state.Runs)
-	}
-	if state.Runs[0].Launch.Context != 2048 || state.Runs[0].Launch.GPULayers != 1 {
-		t.Errorf("profile scalars not applied: %+v", state.Runs[0].Launch)
 	}
 }

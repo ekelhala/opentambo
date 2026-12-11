@@ -159,3 +159,172 @@ func TestMigrateV2AddsServerProfilesToV1Database(t *testing.T) {
 		t.Fatalf("legacy data lost: %+v %v", profiles, err)
 	}
 }
+
+func TestServerProfileModeRoundTrip(t *testing.T) {
+	_, db := openTestStore(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if err := SaveServerProfile(db, profileRow("p1", "plain", "a.gguf", false, now)); err != nil {
+		t.Fatal(err)
+	}
+	absolute := profileRow("p2", "migrated", "b.gguf", true, now)
+	absolute.Mode = ModeAbsolute
+	if err := SaveServerProfile(db, absolute); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ServerProfiles(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Mode != ModeInherit || got[1].Mode != ModeAbsolute {
+		t.Fatalf("modes = %+v", got)
+	}
+	one, ok, err := ServerProfileByID(db, "p2")
+	if err != nil || !ok || one.Mode != ModeAbsolute {
+		t.Fatalf("mode lost on single read: %+v %v %v", one, ok, err)
+	}
+}
+
+func TestMigrateV3AddsDefaultsMode(t *testing.T) {
+	// A schema-v2 database gains the column and keeps every row inherit.
+	path, db := openTestStore(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if err := SaveServerProfile(db, profileRow("p1", "alpha", "a.gguf", true, now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`ALTER TABLE server_profiles DROP COLUMN defaults_mode`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db2.Close() }()
+	if err := Migrate(db2); err != nil {
+		t.Fatalf("v3 upgrade: %v", err)
+	}
+	got, err := ServerProfiles(db2)
+	if err != nil || len(got) != 1 || got[0].Mode != ModeInherit {
+		t.Fatalf("rows after v3 upgrade = %+v %v", got, err)
+	}
+}
+
+func TestDeleteServerProfile(t *testing.T) {
+	_, db := openTestStore(t)
+	now := time.Now().UTC()
+	if err := SaveServerProfile(db, profileRow("p1", "alpha", "a.gguf", true, now)); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := DeleteServerProfile(db, "p1")
+	if err != nil || !ok {
+		t.Fatalf("delete = %v %v", ok, err)
+	}
+	if _, ok, err := ServerProfileByID(db, "p1"); err != nil || ok {
+		t.Fatalf("row survived delete: %v %v", ok, err)
+	}
+	if ok, err := DeleteServerProfile(db, "p1"); err != nil || ok {
+		t.Fatalf("second delete = %v %v, want not applied", ok, err)
+	}
+}
+
+func TestImportServerProfilesMarkerDiscipline(t *testing.T) {
+	_, db := openTestStore(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	// An existing panel-owned profile claims "alpha": the import must not
+	// touch it, and the skip must not poison the marker.
+	if err := SaveServerProfile(db, profileRow("owned", "alpha", "mine.gguf", false, now)); err != nil {
+		t.Fatal(err)
+	}
+	rows := []ServerProfile{
+		profileRow("i1", "alpha", "a.gguf", true, now),
+		profileRow("i2", "beta", "b.gguf", true, now),
+		profileRow("i3", "gamma", "c.gguf", false, now),
+	}
+	summary, err := ImportServerProfiles(db, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Imported) != 2 || summary.Imported[0] != "beta" || summary.Imported[1] != "gamma" {
+		t.Fatalf("imported = %+v", summary)
+	}
+	if len(summary.SkippedConflicts) != 1 || summary.SkippedConflicts[0] != "alpha" {
+		t.Fatalf("conflicts = %+v", summary)
+	}
+	// The imported rows carry their identity; the claimed row is untouched.
+	kept, ok, err := ServerProfileByID(db, "owned")
+	if err != nil || !ok || kept.Autostart || kept.Model != "mine.gguf" {
+		t.Fatalf("claimed profile was modified: %+v %v %v", kept, ok, err)
+	}
+	marker, err := ServerProfileImportMarker(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(marker) != 2 || marker[0] != "beta" || marker[1] != "gamma" {
+		t.Fatalf("marker = %v", marker)
+	}
+
+	// The operator deletes "beta" and edits "gamma" in the panel. A rerun of
+	// the same import must restore neither and overwrite neither.
+	if _, err := DeleteServerProfile(db, "i2"); err != nil {
+		t.Fatal(err)
+	}
+	edited := profileRow("i3", "gamma", "edited-by-ui.gguf", false, now.Add(time.Hour))
+	edited.SpecJSON = strings.Replace(edited.SpecJSON, `"port":8080`, `"port":9000`, 1)
+	if err := SaveServerProfile(db, edited); err != nil {
+		t.Fatal(err)
+	}
+	summary, err = ImportServerProfiles(db, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Imported) != 0 {
+		t.Fatalf("rerun imported again: %+v", summary)
+	}
+	if len(summary.SkippedAlreadyImported) != 2 {
+		t.Fatalf("rerun skips = %+v", summary)
+	}
+	if _, ok, err := ServerProfileByID(db, "i2"); err != nil || ok {
+		t.Fatalf("rerun restored a deleted profile: %v %v", ok, err)
+	}
+	after, ok, err := ServerProfileByID(db, "i3")
+	if err != nil || !ok || !strings.Contains(after.SpecJSON, `"port":9000`) {
+		t.Fatalf("rerun overwrote the UI edit: %+v %v %v", after, ok, err)
+	}
+
+	// Conflicts stay importable: once the panel releases the name, a later
+	// import run takes the legacy definition.
+	if _, err := DeleteServerProfile(db, "owned"); err != nil {
+		t.Fatal(err)
+	}
+	summary, err = ImportServerProfiles(db, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Imported) != 1 || summary.Imported[0] != "alpha" {
+		t.Fatalf("released name not imported: %+v", summary)
+	}
+}
+
+func TestImportServerProfilesBatchDuplicatesRollBack(t *testing.T) {
+	_, db := openTestStore(t)
+	now := time.Now().UTC()
+	rows := []ServerProfile{
+		profileRow("i1", "solo", "a.gguf", true, now),
+		profileRow("i2", "solo", "b.gguf", true, now),
+	}
+	if _, err := ImportServerProfiles(db, rows); err == nil {
+		t.Fatal("duplicate batch name accepted")
+	}
+	got, err := ServerProfiles(db)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("failed transaction left rows: %+v %v", got, err)
+	}
+	if marker, err := ServerProfileImportMarker(db); err != nil || len(marker) != 0 {
+		t.Fatalf("failed transaction moved the marker: %v %v", marker, err)
+	}
+}

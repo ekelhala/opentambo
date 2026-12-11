@@ -31,6 +31,15 @@ type options struct {
 
 const defaultListen = "127.0.0.1:8090"
 
+// userError marks a startup configuration failure that main must report
+// verbatim: unlike flag parsing errors, nothing else prints these, and an
+// operator-facing rejection (a legacy profiles block, a missing explicit
+// file) is worthless without its message.
+type userError struct{ err error }
+
+func (e userError) Error() string { return e.err.Error() }
+func (e userError) Unwrap() error { return e.err }
+
 // builtinOptions are the manual-mode defaults used when neither YAML,
 // environment nor flags supply a value.
 func builtinOptions() options {
@@ -68,7 +77,7 @@ func parseArgs(args []string, getenv func(string) string) (options, *config.Effe
 		return options{}, nil, err
 	}
 	if extra := fs.Args(); len(extra) > 0 {
-		return options{}, nil, fmt.Errorf("unexpected argument %q", extra[0])
+		return options{}, nil, userError{fmt.Errorf("unexpected argument %q", extra[0])}
 	}
 	set := map[string]bool{}
 	fs.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
@@ -76,7 +85,7 @@ func parseArgs(args []string, getenv func(string) string) (options, *config.Effe
 	o := builtinOptions()
 	eff, err := config.Discovery{ConfigFlag: f.configPath, Env: getenv}.Load()
 	if err != nil {
-		return options{}, nil, err
+		return options{}, nil, userError{err}
 	}
 	if eff != nil {
 		o.listen, o.models, o.binary = eff.Listen, eff.ModelsDir, eff.Executable
@@ -125,11 +134,8 @@ func runConfigCheck(args []string, stdout io.Writer) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "configuration OK: %s (schema_version %d)\n", path, config.SchemaVersion)
-	_, _ = fmt.Fprintf(stdout, "  listen %s\n  data %s\n  models %s\n  llama-server %s\n  downloads %d\n  prompt_cache total %d bytes, profiles %d\n",
-		eff.Listen, eff.DataDir, eff.ModelsDir, eff.Executable, eff.Parallel, eff.MaxTotalBytes, len(eff.Profiles))
-	for name, p := range eff.Profiles {
-		_, _ = fmt.Fprintf(stdout, "  profile %s: model %s port %d autostart %t\n", name, p.Model, p.Port, p.Autostart)
-	}
+	_, _ = fmt.Fprintf(stdout, "  listen %s\n  data %s\n  models %s\n  llama-server %s\n  downloads %d\n  prompt_cache total %d bytes\n",
+		eff.Listen, eff.DataDir, eff.ModelsDir, eff.Executable, eff.Parallel, eff.MaxTotalBytes)
 	return nil
 }
 
@@ -152,14 +158,14 @@ func serve(ctx context.Context, o options, eff *config.Effective, stdout io.Writ
 	if _, err := io.WriteString(stdout, "opentambo listening at http://"+o.listen+" (no authentication)\n"); err != nil {
 		return err
 	}
-	// Configured autostart profiles launch through the normal lifecycle; a
+	// Saved web-UI startup opt-ins replay once durable state is loaded and
+	// stale run history has been demoted, through the normal lifecycle: a
 	// failing profile is reported per profile and never takes the manager
 	// down. Children run in their own process groups, so a slow or broken
-	// launch cannot delay the control plane either. Saved web-UI startup
-	// opt-ins replay after configuration profiles, in stable order, once
-	// durable state is loaded and stale run history has been demoted.
+	// launch cannot delay the control plane either. YAML profiles are no
+	// longer a startup source: serve refuses a profiles block and points at
+	// "opentambo migrate-profiles".
 	go func() {
-		app.AutostartConfigured()
 		app.AutostartSaved()
 	}()
 	if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -190,6 +196,8 @@ func lifecycleCommand(args []string, stdout io.Writer) (bool, error) {
 			return true, runConfigCheck(args[2:], stdout)
 		}
 		return true, errors.New("unknown config subcommand; supported: config check --config PATH")
+	case "migrate-profiles":
+		return true, runMigrateProfiles(args[1:], stdout)
 	}
 	return false, nil
 }
@@ -206,6 +214,14 @@ func main() {
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return
+		}
+		var ue userError
+		if errors.As(err, &ue) {
+			// The flag package already reported its own errors; these
+			// startup configuration failures would otherwise exit in
+			// silence, hiding the operator's instructions.
+			_, _ = fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
 		}
 		os.Exit(2)
 	}

@@ -3,11 +3,13 @@
 package integration
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -169,13 +171,10 @@ func TestAutostartSurvivesManagerRestart(t *testing.T) {
 	}
 }
 
-// TestAutostartBusyPortAndYamlCoexistence proves two failure-isolation
-// claims on the real backend: a startup profile whose port is taken fails
-// alone (keeping its preference) while the next profile still starts and
-// serves; and — while the plans ship before the system-only YAML cutover —
-// enabled YAML profiles still launch first, with a colliding saved profile
-// retaining its preference.
-func TestAutostartBusyPortAndYamlCoexistence(t *testing.T) {
+// TestAutostartBusyPortFailsAlone proves failure isolation on the real
+// backend: a startup profile whose port is taken fails alone (keeping its
+// preference) while the next profile still starts and serves.
+func TestAutostartBusyPortFailsAlone(t *testing.T) {
 	llama := ensureLlamaServer(t)
 	m := startManager(t, llama)
 	blockedPort, err := freePort()
@@ -229,46 +228,136 @@ func TestAutostartBusyPortAndYamlCoexistence(t *testing.T) {
 	if p := profileByName(t, m2.get("/api/state", http.StatusOK), "blocked"); p == nil || p["autostart"] != true {
 		t.Fatalf("a failed startup must keep the preference: %v", p)
 	}
+}
 
-	// YAML coexistence (this plan ships before the cutover): with a
-	// configuration file whose enabled YAML profile collides with the saved
-	// "healthy" profile on alias and port, the YAML profile wins the launch
-	// and the saved profile keeps its preference for the next start.
-	configDir := t.TempDir()
-	configPath := filepath.Join(configDir, "config.yaml")
-	yaml := fmt.Sprintf(`schema_version: 1
+// TestLegacyYamlProfilesRejectedThenMigrated is the end-to-end system-only
+// YAML cutover on the real backend: normal entry points refuse a
+// configuration that still carries a profiles block and name the migration
+// command; the preview writes nothing; the import lands in the data
+// directory; after the profiles section is removed and the manager restarts,
+// the opted-in legacy server starts exactly once on its original alias and
+// port and serves, the un-checked one stays off, and a rerun of the import
+// duplicates or resurrects nothing.
+func TestLegacyYamlProfilesRejectedThenMigrated(t *testing.T) {
+	llama := ensureLlamaServer(t)
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	configPath := filepath.Join(dir, "config.yaml")
+	legacyPort, err := freePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	quietPort, err := freePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeConfig := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	systemOnly := fmt.Sprintf(`schema_version: 1
 runtime:
   executable: %q
+paths:
+  data_dir: %q
+`, llama, dataDir)
+	writeConfig(systemOnly + fmt.Sprintf(`
 profiles:
-  healthy:
+  legacy:
     model: %q
     port: %d
     autostart: true
     context_size: 2048
     gpu_layers: 0
-`, llama, modelRelPath, healthyPort)
-	if err := os.WriteFile(configPath, []byte(yaml), 0o600); err != nil {
+  quiet:
+    model: %q
+    port: %d
+`, modelRelPath, legacyPort, modelRelPath, quietPort))
+
+	// Both normal entry points reject the legacy block with actionable
+	// instructions instead of launching from it.
+	if code, out := runInstrumentedCLI(t, "config", "check", "--config", configPath); code == 0 ||
+		!strings.Contains(out, "migrate-profiles") || !strings.Contains(out, "legacy") {
+		t.Fatalf("config check accepted a legacy profiles block: code=%d out=%s", code, out)
+	}
+	listenPort, err := freePort()
+	if err != nil {
 		t.Fatal(err)
 	}
-	m2.stop()
+	code, out := runInstrumentedCLI(t,
+		"-listen", fmt.Sprintf("127.0.0.1:%d", listenPort),
+		"-models", sharedModels,
+		"-llama-server", llama,
+		"-data", dataDir,
+		"--config", configPath)
+	if code == 0 || !strings.Contains(out, "migrate-profiles") {
+		t.Fatalf("serve accepted a legacy profiles block: code=%d out=%s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "opentambo.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejection must not touch the data directory: %v", err)
+	}
 
-	m3 := startManagerWith(t, llama, dataDir, []string{"--config", configPath})
-	waitForRunning(t, m3, "healthy")
-	// Exactly one live "healthy" server exists: the collision spawned no
-	// duplicate process.
+	// Preview is the default, names both entries with their startup intent,
+	// prints no environment values, and writes nothing.
+	code, out = runInstrumentedCLI(t, "migrate-profiles", "--config", configPath)
+	if code != 0 {
+		t.Fatalf("preview exit %d: %s", code, out)
+	}
+	for _, want := range []string{"legacy", "quiet", "autostart=true", "autostart=false", "--import"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("preview output missing %q: %s", want, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "opentambo.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preview created the database: %v", err)
+	}
+
+	// Apply the migration.
+	code, out = runInstrumentedCLI(t, "migrate-profiles", "--config", configPath, "--import")
+	if code != 0 || !strings.Contains(out, "imported 2") {
+		t.Fatalf("import exit %d: %s", code, out)
+	}
+	// A rerun over the same legacy file is a no-op: everything is marked
+	// already imported and nothing is written a second time.
+	code, out = runInstrumentedCLI(t, "migrate-profiles", "--config", configPath, "--import")
+	if code != 0 || !strings.Contains(out, "already imported") {
+		t.Fatalf("rerun exit %d: %s", code, out)
+	}
+	// The operator finishes the cutover by deleting the retired section.
+	writeConfig(systemOnly)
+
+	// After the cutover the manager starts from the system-only file and
+	// replays exactly the opted-in legacy server, once, on its original
+	// alias and port.
+	m := startManagerWith(t, llama, dataDir, []string{"--config", configPath})
+	run := waitForRunning(t, m, "legacy")
+	launch, _ := run["launch"].(map[string]any)
+	if launch["port"] != float64(legacyPort) {
+		t.Fatalf("imported server replayed on port %v, want %d", launch["port"], legacyPort)
+	}
 	live := 0
-	for _, item := range runList(m3.get("/api/state", http.StatusOK)) {
-		if status, _ := item["status"].(string); status == "running" || status == "stopping" {
-			if launch, _ := item["launch"].(map[string]any); launch["name"] == "healthy" {
-				live++
-			}
+	for _, item := range runList(m.get("/api/state", http.StatusOK)) {
+		itemLaunch, _ := item["launch"].(map[string]any)
+		status, _ := item["status"].(string)
+		if itemLaunch["name"] == "legacy" && (status == "running" || status == "stopping") {
+			live++
 		}
 	}
 	if live != 1 {
-		t.Fatalf("expected exactly one live colliding server, found %d", live)
+		t.Fatalf("the imported opt-in started %d times, want exactly 1", live)
 	}
-	m3.completion("healthy", "Reply with exactly one word.", nil)
-	if p := profileByName(t, m3.get("/api/state", http.StatusOK), "healthy"); p == nil || p["autostart"] != true {
-		t.Fatalf("collision with YAML must keep the saved preference: %v", p)
+	time.Sleep(2 * time.Second)
+	state := m.get("/api/state", http.StatusOK)
+	if runningByName(state, "quiet") != nil {
+		t.Fatal("a legacy profile without autostart started on its own")
+	}
+	m.completion("legacy", "Reply with exactly one word.", nil)
+	if p := profileByName(t, state, "legacy"); p == nil || p["autostart"] != true {
+		t.Fatalf("imported preference wrong: %v", p)
+	}
+	if profiles := startupProfiles(state); len(profiles) != 2 {
+		t.Fatalf("saved profiles after import and rerun = %d, want exactly 2: %v", len(profiles), profiles)
 	}
 }

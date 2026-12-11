@@ -53,15 +53,17 @@ sudo, and only one instance per data directory.
 
 The same settings can live in a versioned YAML operator configuration —
 `--config`, `OPENTAMBO_CONFIG`, or `/etc/opentambo/config.yaml` when it
-exists — which also carries prompt-cache defaults and declarative launch
-profiles; explicit flags win over the file. Validate any edit with
-`opentambo config check`. [Deployment](docs/deployment.md) documents the
-full schema, precedence and profile inheritance.
+exists — which also carries prompt-cache defaults and launch defaults;
+explicit flags win over the file. The file is system-only: per-server
+launch definitions are saved servers in the panel, not YAML. Validate any
+edit with `opentambo config check`. [Deployment](docs/deployment.md)
+documents the full schema and precedence.
 
 Tick **Start when OpenTambo starts** when launching a server and OpenTambo
 relaunches it after its own restarts — including host reboots — under the
-same API model name and port; manage the preference under _Saved servers_
-on the Servers page.
+same API model name and port. Manage servers, the startup preference and
+saved launch definitions under _Saved servers_ on the Servers page; editing
+or deleting a saved server never touches a running process.
 
 > **No authentication, by design.** The panel can delete models and execute
 > your configured runtime with custom arguments and environment variables.

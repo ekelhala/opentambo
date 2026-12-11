@@ -1,7 +1,10 @@
 // Package config loads the versioned operator configuration file. YAML
-// expresses intent (listen address, paths, cache policy, launch defaults,
-// named profiles); SQLite remains the store for runtime state, history and
-// UI-managed profiles. The service never rewrites this file.
+// configures the host (listen address, paths, runtime executable and
+// environment, download concurrency, prompt-cache policy and host-wide
+// launch defaults); SQLite is the store for runtime state, history and
+// web-managed server profiles. The legacy profiles block is rejected when
+// a normal file loads; the one-time migration command reads it through
+// LoadFileWithProfiles. The service never rewrites this file.
 package config
 
 import (

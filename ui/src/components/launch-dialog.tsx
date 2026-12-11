@@ -1,9 +1,9 @@
 import { useState } from 'react'
-import { PlayIcon } from '@/components/icons'
+import { PlayIcon, SaveIcon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { api, type Launch, type Run, type ServerProfile, type State } from '@/lib/api'
+import { api, type Launch, type PromptCacheSpec, type Run, type ServerProfile, type State } from '@/lib/api'
 import { bytes, modelStem, shellQuote } from '@/lib/format'
 import { toast } from 'sonner'
 
@@ -12,6 +12,8 @@ export interface LaunchDraft {
   launch?: Launch
   /** Explicitly selected saved server profile: prefill and startup state come from it. */
   startupProfileId?: string
+  /** Open the form as a profile editor: saves the definition without spawning anything. */
+  profileMode?: 'create' | 'edit'
 }
 
 /** The explicitly selected saved server profile for a dialog draft, if any.
@@ -31,6 +33,64 @@ export function startupIntentFields(
 ): Pick<Launch, 'profile_id' | 'autostart'> {
   if (!startupProfile && !autostart) return {}
   return { ...(startupProfile ? { profile_id: startupProfile.id } : {}), autostart }
+}
+
+/** Advanced prompt-cache inputs as raw form text; empty keeps the saved
+ *  value (or the server default when none was ever set). */
+export interface CacheAdvancedDraft {
+  maxBytes: string
+  maxEntryBytes: string
+  ttlSeconds: string
+  minReuseTokens: string
+}
+
+export function cacheAdvancedFrom(saved: PromptCacheSpec | undefined): CacheAdvancedDraft {
+  return {
+    maxBytes: textOf(saved?.max_bytes),
+    maxEntryBytes: textOf(saved?.max_entry_bytes),
+    ttlSeconds: textOf(saved?.ttl_seconds),
+    minReuseTokens: textOf(saved?.min_reuse_tokens),
+  }
+}
+
+function textOf(value: number | undefined): string {
+  return value ? String(value) : ''
+}
+
+function advancedCache(advanced: CacheAdvancedDraft): Partial<PromptCacheSpec> {
+  return {
+    ...(advanced.maxBytes.trim() ? { max_bytes: Number(advanced.maxBytes) } : {}),
+    ...(advanced.maxEntryBytes.trim() ? { max_entry_bytes: Number(advanced.maxEntryBytes) } : {}),
+    ...(advanced.ttlSeconds.trim() ? { ttl_seconds: Number(advanced.ttlSeconds) } : {}),
+    ...(advanced.minReuseTokens.trim() ? { min_reuse_tokens: Number(advanced.minReuseTokens) } : {}),
+  }
+}
+
+export interface LaunchSpecFields {
+  name: string
+  model: string
+  context: string
+  gpu: string
+  port: string
+  args: string[]
+  env: Record<string, string>
+  promptCache: boolean
+  savedCache: PromptCacheSpec | undefined
+  advanced: CacheAdvancedDraft
+}
+
+/** The launch document both the launch request and the saved profile carry. */
+export function buildLaunchSpec(f: LaunchSpecFields): Launch {
+  return {
+    name: f.name,
+    model: f.model,
+    context: Number(f.context),
+    gpu_layers: Number(f.gpu),
+    port: Number(f.port),
+    args: f.args,
+    env: f.env,
+    prompt_cache: { ...f.savedCache, enabled: f.promptCache, ...advancedCache(f.advanced) },
+  }
 }
 
 interface ModelOption {
@@ -69,11 +129,12 @@ export function LaunchDialog({
   onLaunched: () => void
 }) {
   const startupProfile = startupProfileFor(state, draft)
+  const saving = draft.profileMode !== undefined
   // An explicitly selected startup profile wins; last-used settings and
   // historical launches never inherit another profile's startup preference.
   const profile = startupProfile?.launch ?? ((draft.model && state.profiles[draft.model]) || draft.launch)
   const options = modelOptions(state)
-  const [model, setModel] = useState(draft.model || draft.launch?.model || '')
+  const [model, setModel] = useState(draft.model || draft.launch?.model || startupProfile?.launch.model || '')
   const selected = options.find((option) => option.primary === model)
   const [name, setName] = useState(profile?.name || '')
   const [context, setContext] = useState(String(profile?.context ?? 8192))
@@ -86,9 +147,10 @@ export function LaunchDialog({
       .join('\n'),
   )
   const [promptCache, setPromptCache] = useState(Boolean(profile?.prompt_cache?.enabled))
+  const [advanced, setAdvanced] = useState(cacheAdvancedFrom(profile?.prompt_cache))
   const [autostart, setAutostart] = useState(Boolean(startupProfile?.autostart))
   const [busy, setBusy] = useState(false)
-  // Advanced cache settings have no editing controls here; carrying the saved
+  // Advanced cache settings travel with the saved document; carrying the
   // profile's values through keeps "Run again" from silently resetting them.
   const savedCache = profile?.prompt_cache
 
@@ -128,25 +190,44 @@ export function LaunchDialog({
       }
       envMap[line.slice(0, index).trim()] = line.slice(index + 1)
     }
+    const spec = buildLaunchSpec({
+      name: specName,
+      model,
+      context,
+      gpu,
+      port,
+      args: specArgs,
+      env: envMap,
+      promptCache,
+      savedCache,
+      advanced,
+    })
     setBusy(true)
     try {
-      const run = await api<Run>('runs', 'POST', {
-        name: specName,
-        model,
-        context: Number(context),
-        gpu_layers: Number(gpu),
-        port: Number(port),
-        args: specArgs,
-        env: envMap,
-        prompt_cache: { ...savedCache, enabled: promptCache },
-        ...startupIntentFields(startupProfile, autostart),
-      } satisfies Launch)
-      if (run.startup && !run.startup.saved) {
-        toast.warning(`${specName} launched, but autostart was not saved: ${run.startup.error || 'unknown reason'}`)
-      } else if (autostart) {
-        toast.success(`${specName} launched — it will start again with OpenTambo`)
+      if (saving) {
+        // Save (or replace) the definition; nothing is spawned here.
+        if (draft.profileMode === 'edit' && startupProfile) {
+          await api<ServerProfile>(`server-profiles/${encodeURIComponent(startupProfile.id)}`, 'PUT', {
+            autostart,
+            launch: spec,
+          })
+        } else {
+          await api<ServerProfile>('server-profiles', 'POST', { autostart, launch: spec })
+        }
+        toast.success(
+          autostart
+            ? `${specName} saved — it will start with OpenTambo`
+            : `${specName} saved — launch it any time from Servers`,
+        )
       } else {
-        toast.success(`${specName} launched`)
+        const run = await api<Run>('runs', 'POST', { ...spec, ...startupIntentFields(startupProfile, autostart) })
+        if (run.startup && !run.startup.saved) {
+          toast.warning(`${specName} launched, but autostart was not saved: ${run.startup.error || 'unknown reason'}`)
+        } else if (autostart) {
+          toast.success(`${specName} launched — it will start again with OpenTambo`)
+        } else {
+          toast.success(`${specName} launched`)
+        }
       }
       onLaunched()
       onClose()
@@ -157,12 +238,27 @@ export function LaunchDialog({
     }
   }
 
+  const title = saving ? (draft.profileMode === 'edit' ? 'Edit server' : 'Save server') : 'Launch server'
+  const submitLabel = saving
+    ? busy
+      ? 'Saving…'
+      : draft.profileMode === 'edit'
+        ? 'Save changes'
+        : 'Save server'
+    : busy
+      ? 'Launching…'
+      : 'Launch'
+
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="dialog-title">Launch server</DialogTitle>
-          <p className="dialog-lede">Your binary, your arguments. The command below is exactly what runs.</p>
+          <DialogTitle className="dialog-title">{title}</DialogTitle>
+          <p className="dialog-lede">
+            {saving
+              ? 'Saved without starting anything: the command below is exactly what runs when this server launches.'
+              : 'Your binary, your arguments. The command below is exactly what runs.'}
+          </p>
         </DialogHeader>
         <form onSubmit={submit} className="grid grid-cols-[minmax(0,1fr)] gap-4">
           <div className="field">
@@ -282,6 +378,61 @@ export function LaunchDialog({
               </p>
             </span>
           </label>
+          {promptCache && (
+            <div className="grid grid-cols-2 gap-3 rounded-md border border-dashed border-[var(--t-line)] p-3">
+              <div className="field">
+                <label htmlFor="cache-max-bytes">Namespace cap (bytes)</label>
+                <input
+                  id="cache-max-bytes"
+                  className="input num"
+                  type="number"
+                  min={0}
+                  value={advanced.maxBytes}
+                  onChange={(e) => setAdvanced({ ...advanced, maxBytes: e.target.value })}
+                  placeholder="server default"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="cache-max-entry">Entry cap (bytes)</label>
+                <input
+                  id="cache-max-entry"
+                  className="input num"
+                  type="number"
+                  min={0}
+                  value={advanced.maxEntryBytes}
+                  onChange={(e) => setAdvanced({ ...advanced, maxEntryBytes: e.target.value })}
+                  placeholder="server default"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="cache-ttl">TTL (seconds)</label>
+                <input
+                  id="cache-ttl"
+                  className="input num"
+                  type="number"
+                  min={0}
+                  value={advanced.ttlSeconds}
+                  onChange={(e) => setAdvanced({ ...advanced, ttlSeconds: e.target.value })}
+                  placeholder="server default"
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="cache-min-reuse">Min reuse tokens</label>
+                <input
+                  id="cache-min-reuse"
+                  className="input num"
+                  type="number"
+                  min={0}
+                  value={advanced.minReuseTokens}
+                  onChange={(e) => setAdvanced({ ...advanced, minReuseTokens: e.target.value })}
+                  placeholder="server default"
+                />
+              </div>
+              <p className="col-span-2 text-xs text-[var(--t-text-3)]">
+                Leave a limit empty to keep the server-wide default; empty caps travel with the saved server.
+              </p>
+            </div>
+          )}
           <label className="flex items-start gap-2.5 rounded-md border border-[var(--t-border)] p-3 text-xs">
             <input
               type="checkbox"
@@ -306,7 +457,7 @@ export function LaunchDialog({
               Cancel
             </Button>
             <Button type="submit" disabled={busy || !model}>
-              <PlayIcon /> {busy ? 'Launching…' : 'Launch'}
+              {saving ? <SaveIcon /> : <PlayIcon />} {submitLabel}
             </Button>
           </DialogFooter>
         </form>

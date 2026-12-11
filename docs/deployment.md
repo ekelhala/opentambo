@@ -59,9 +59,11 @@ The install seeds a starter `/etc/opentambo/config.yaml` **only when none
 exists** — an operator-owned file is never overwritten, and the running
 service never rewrites it: runtime changes from the UI (launched servers,
 saved profiles, job and cache history) live in the SQLite database under
-the data directory. The YAML file holds operator intent: listen address,
-paths, runtime executable and environment, download concurrency, prompt
-cache policy, launch defaults, and declarative named profiles.
+the data directory. The YAML file is **system-only configuration**: listen
+address, paths, runtime executable and environment, download concurrency,
+prompt cache policy, and launch defaults. Per-server launch definitions are
+not YAML — they are saved server profiles, managed in the web panel and
+stored in SQLite.
 
 ```yaml
 schema_version: 1
@@ -95,26 +97,20 @@ launch_defaults:
   gpu_layers: 99
   args: ['--flash-attn']
   env: {}
-
-profiles:
-  local-chat:
-    model: 'local/llama-Q4_K_M.gguf'
-    port: 8080
-    autostart: true
-    context_size: 32768
-    args: ['--parallel', '1', '--jinja']
-    prompt_cache:
-      enabled: true
-      ttl: '336h'
 ```
 
 The parser is strict: unknown fields, duplicate keys, explicit nulls and
 mistyped values are rejected with the exact field path. Sizes need explicit
 binary units (`B`, `KiB`, `MiB`, `GiB`, `TiB`); durations use Go syntax
-(`30m`, `168h`). Profiles inherit `launch_defaults` (arguments replace,
-environment merges) and the host cache defaults per field; `autostart:
-true` launches the profile when the manager starts — a failing profile is
-logged and never blocks the manager or its siblings.
+(`30m`, `168h`).
+
+A `profiles:` section is **no longer valid configuration**. Servers that
+previously launched from YAML profiles are now saved server profiles in the
+panel; see
+[Migrating legacy YAML profiles](#migrating-legacy-yaml-profiles) for the
+one-time cutover. Starting OpenTambo, or running `config check`, with a
+`profiles:` block fails with an error naming every entry and the exact
+migration command to run.
 
 Validate any edit with no side effects before restarting the service:
 
@@ -129,35 +125,68 @@ keeps the built-in defaults. Values layer bottom-up: built-in defaults,
 then the YAML file, then `OPENTAMBO_LISTEN`, then explicit command-line
 flags.
 
-### Autostart: YAML profiles and web-saved servers
+### Autostart: saved servers
 
-Two kinds of startup opt-in launch through the same validated pipeline
-when the manager starts, each getting exactly one attempt so a broken
-server never blocks the others or the panel (a recorded PID is never
-adopted — the child is always freshly spawned):
+Servers opted in with **Start when OpenTambo starts** launch through the
+same validated pipeline as panel launches when the manager starts, each
+getting exactly one attempt so a broken server never blocks the others or
+the panel (a recorded PID is never adopted — the child is always freshly
+spawned). They live in the `server_profiles` table with a stable id and a
+unique API model name and replay in stable creation order.
 
-- **YAML profiles** with `autostart: true` (above) — operator-declared and
-  version-controlled.
-- **Web-saved server profiles** opted in with **Start when OpenTambo
-  starts** in the launch dialog — stored in the `server_profiles` table with
-  a stable id and a unique API model name, replayed after the YAML profiles
-  in stable creation order.
+A saved profile records its launch settings and keeps its preference across
+restarts even when its launch fails (a missing model, a busy port, a child
+that will not come up); the failure is logged per profile and the saved
+setting is retained. **Stop** ends the current run without clearing the
+preference, and the Servers toggle changes the preference on its own without
+stopping or relaunching the child. Host-wide `launch_defaults` are applied
+once per launch, so replayed servers never accumulate default arguments
+twice. Saved servers can be created, edited, launched on demand and deleted
+from the Servers view; editing or deleting a saved server never touches a
+process that is already running.
 
-A saved profile records the launch settings at opt-in time and keeps its
-preference across restarts even when its launch fails (a missing model, a
-busy port, a child that will not come up); the failure is logged per profile
-and the saved setting is retained. **Stop** ends the current run without
-clearing the preference, and the Servers toggle changes the preference on its
-own without stopping or relaunching the child. Host-wide `launch_defaults`
-are applied once per launch, so replayed servers never accumulate default
-arguments twice.
+### Migrating legacy YAML profiles
 
-When both plans are present (before the system-only YAML cutover), the YAML
-profile launches first and a web-saved profile that collides with a YAML
-alias or port keeps its preference and simply does not launch until the
-conflict is resolved. The one-time profile migration and removal of YAML
-`profiles:` is introduced by the web-managed server profiles cutover; until
-then YAML remains authoritative for its own profiles.
+The web-managed server profiles cutover retires the YAML `profiles:`
+section. The one-time migration runs while OpenTambo is stopped, reads the
+old file through the legacy parser, and **never modifies the configuration
+file** — it only writes saved profiles into the target data directory:
+
+```sh
+sudo systemctl stop opentambo
+
+# Preview first: shows every entry, its launch resolution and what would
+# happen, and writes nothing. Environment values are never printed.
+sudo opentambo migrate-profiles --config /etc/opentambo/config.yaml --preview
+
+# Apply in a single transaction. --data overrides paths.data_dir from the
+# file; --only migrates a comma-separated selection.
+sudo opentambo migrate-profiles --config /etc/opentambo/config.yaml --import
+
+sudo systemctl start opentambo
+```
+
+Import semantics the preview reports per entry:
+
+- Opted-in entries (`autostart: true`) start exactly once on their original
+  alias and port after the restart; entries without the flag are saved
+  without a startup preference.
+- Legacy launch semantics are preserved exactly: declared `args` **replace**
+  host `launch_defaults.args` (imported profiles carry a mode that skips
+  host-default replay), omitted scalars resolve to the configured defaults,
+  explicit zeros are kept, the advanced prompt-cache policy is carried over,
+  and raw `env` declarations are saved as declared so host-wide
+  `runtime.env` changes keep reaching them.
+- A name already used by a saved profile is skipped without touching it, and
+  the skip is not marked: once the panel releases the name, a later
+  `--import` takes the legacy definition.
+- The import records a durable marker. Reruns can never restore a profile
+  deleted since the import, nor overwrite an edit made in the panel; they
+  skip already-imported names and import only what is still pending.
+
+After the import, delete the `profiles:` section from the YAML file — until
+you do, `opentambo serve` and `opentambo config check` will refuse the file
+and print the same migration command.
 
 ### Uninstall
 

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ekelhala/opentambo/internal/desk/api"
 	"github.com/ekelhala/opentambo/internal/desk/store"
@@ -23,12 +24,15 @@ import (
 // serverProfile is one saved server definition in the working set. The
 // launch document is the raw client spec with request-only startup fields
 // stripped, so host defaults apply exactly once per launch, never twice.
+// absolute marks profiles imported from legacy YAML: their document already
+// carries the complete resolved specification and launches as saved.
 type serverProfile struct {
 	id        string
 	apiName   string
 	created   time.Time
 	updated   time.Time
 	autostart bool
+	absolute  bool
 	launch    api.Launch
 }
 
@@ -50,20 +54,31 @@ func serverProfileFromRow(row store.ServerProfile) (*serverProfile, error) {
 	if strings.TrimSpace(launch.Name) == "" {
 		launch.Name = row.APIName
 	}
-	return &serverProfile{id: row.ID, apiName: row.APIName, created: row.Created, updated: row.Updated, autostart: row.Autostart, launch: launch}, nil
+	var absolute bool
+	switch row.Mode {
+	case "", store.ModeInherit:
+	case store.ModeAbsolute:
+		absolute = true
+	default:
+		return nil, fmt.Errorf("unknown defaults mode %q", row.Mode)
+	}
+	return &serverProfile{id: row.ID, apiName: row.APIName, created: row.Created, updated: row.Updated, autostart: row.Autostart, absolute: absolute, launch: launch}, nil
 }
 
-func (p *serverProfile) row() (store.ServerProfile, error) {
+func (p *serverProfile) row() store.ServerProfile {
 	profile := p.wire()
-	encoded, err := json.Marshal(profile.Launch)
-	if err != nil {
-		return store.ServerProfile{}, err
+	mode := store.ModeInherit
+	if p.absolute {
+		mode = store.ModeAbsolute
 	}
+	// A Launch document is strings, numbers and a string map: encoding it
+	// cannot fail, so the marshal error is structurally ignored.
+	encoded, _ := json.Marshal(profile.Launch)
 	return store.ServerProfile{
 		ID: p.id, APIName: p.apiName, Model: profile.Launch.Model,
-		SpecJSON: string(encoded), Autostart: p.autostart,
+		SpecJSON: string(encoded), Autostart: p.autostart, Mode: mode,
 		Created: p.created, Updated: p.updated,
-	}, nil
+	}
 }
 
 // loadServerProfiles repopulates the saved-profile working set at startup.
@@ -82,20 +97,30 @@ func (a *App) loadServerProfiles() error {
 	return nil
 }
 
+// serverProfilesLocked returns the working set in stable creation order.
+// Caller holds a.mu.
+func (a *App) serverProfilesLocked() []*serverProfile {
+	out := make([]*serverProfile, 0, len(a.serverProfiles))
+	for _, p := range a.serverProfiles {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].created.Equal(out[j].created) {
+			return out[i].id < out[j].id
+		}
+		return out[i].created.Before(out[j].created)
+	})
+	return out
+}
+
 // serverProfilesView projects the working set in stable creation order.
 // Caller holds a.mu.
 func (a *App) serverProfilesView() []api.ServerProfile {
-	out := make([]api.ServerProfile, 0, len(a.serverProfiles))
-	for _, p := range a.serverProfiles {
+	profiles := a.serverProfilesLocked()
+	out := make([]api.ServerProfile, 0, len(profiles))
+	for _, p := range profiles {
 		out = append(out, p.wire())
 	}
-	sort.Slice(out, func(i, j int) bool {
-		pi, pj := a.serverProfiles[out[i].ID], a.serverProfiles[out[j].ID]
-		if pi.created.Equal(pj.created) {
-			return pi.id < pj.id
-		}
-		return pi.created.Before(pj.created)
-	})
 	return out
 }
 
@@ -188,7 +213,7 @@ func (a *App) applyLaunchIntent(intent *launchIntent, spec api.Launch) *api.Star
 		return &api.StartupResult{Saved: true, ProfileID: target.id}
 	}
 
-	if other := a.profileByName(name); other != nil && other.id != targetID(target) {
+	if other := a.profileByName(name); other != nil && other != target {
 		return &api.StartupResult{Saved: false, Error: fmt.Sprintf("server profile %s already uses the model name %s", other.id, name)}
 	}
 	now := time.Now().UTC()
@@ -202,11 +227,7 @@ func (a *App) applyLaunchIntent(intent *launchIntent, spec api.Launch) *api.Star
 	target.updated = now
 	target.launch = spec
 	target.launch.Name = name // the saved document always carries the resolved API model name
-	row, err := target.row()
-	if err == nil {
-		err = store.SaveServerProfile(a.db, row)
-	}
-	if err != nil {
+	if err := store.SaveServerProfile(a.db, target.row()); err != nil {
 		*target = previous // keep the last durable state in the working set
 		if errors.Is(err, store.ErrProfileNameConflict) {
 			return &api.StartupResult{Saved: false, Error: err.Error()}
@@ -217,13 +238,6 @@ func (a *App) applyLaunchIntent(intent *launchIntent, spec api.Launch) *api.Star
 		a.serverProfiles[target.id] = target
 	}
 	return &api.StartupResult{Saved: true, ProfileID: target.id}
-}
-
-func targetID(p *serverProfile) string {
-	if p == nil {
-		return ""
-	}
-	return p.id
 }
 
 func startupSaveMessage(err error) string {
@@ -268,4 +282,179 @@ func (a *App) setServerProfileAutostart(w http.ResponseWriter, r *http.Request) 
 		profile.updated = time.Now().UTC()
 	}
 	respond(w, 200, profile.wire())
+}
+
+// --- profile management (web-managed server profiles cutover) ---
+
+// decodeServerProfileInput decodes the create/update body and rejects
+// launch-request-only fields inside the saved document: the envelope
+// carries the startup preference, not the launch.
+func decodeServerProfileInput(w http.ResponseWriter, r *http.Request) (api.ServerProfileInput, bool) {
+	var body api.ServerProfileInput
+	if err := decode(w, r, &body); err != nil {
+		fail(w, err)
+		return body, false
+	}
+	if body.Launch.Autostart != nil || body.Launch.ProfileID != nil {
+		fail(w, errors.New("autostart and profile_id are launch-request fields; a saved document takes its preference from the top level"))
+		return body, false
+	}
+	return body, true
+}
+
+// normalizeProfileLaunch completes and checks a saved launch document
+// without requiring the model file to exist yet: profiles for models that
+// are still downloading (or temporarily missing) must stay savable,
+// editable and deletable, and the launch pipeline still validates the
+// model path itself at launch time.
+func (a *App) normalizeProfileLaunch(spec api.Launch) (api.Launch, error) {
+	if strings.TrimSpace(spec.Model) == "" {
+		return spec, errors.New("model is required")
+	}
+	name := strings.TrimSpace(spec.Name)
+	if name == "" {
+		name = defaultModelName(spec.Model)
+	}
+	if name == "" || strings.Contains(name, ",") || strings.IndexFunc(name, unicode.IsControl) >= 0 || len(name) > 256 {
+		return spec, errors.New("model name must be at most 256 characters and cannot contain commas or control characters")
+	}
+	spec.Name = name
+	if err := parsePort(spec.Port); err != nil {
+		return spec, err
+	}
+	if spec.Context < 0 || spec.GPULayers < 0 {
+		return spec, errors.New("context must not be negative and GPU layers cannot be negative")
+	}
+	if err := validateOwnedArgsAndEnv(spec); err != nil {
+		return spec, err
+	}
+	if err := a.validatePromptCache(spec.PromptCache); err != nil {
+		return spec, err
+	}
+	if spec.Args == nil {
+		spec.Args = []string{}
+	}
+	if spec.Env == nil {
+		spec.Env = map[string]string{}
+	}
+	spec.Autostart, spec.ProfileID = nil, nil
+	return spec, nil
+}
+
+// createServerProfile saves a server definition without spawning anything:
+// nothing runs until the profile is launched on demand or by autostart.
+func (a *App) createServerProfile(w http.ResponseWriter, r *http.Request) {
+	body, ok := decodeServerProfileInput(w, r)
+	if !ok {
+		return
+	}
+	spec, err := a.normalizeProfileLaunch(body.Launch)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	now := time.Now().UTC()
+	profile := &serverProfile{id: id(), apiName: spec.Name, created: now, updated: now, autostart: body.Autostart, launch: spec}
+	row := profile.row()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if other := a.profileByName(spec.Name); other != nil {
+		jsonError(w, http.StatusConflict, store.ErrProfileNameConflict.Error())
+		return
+	}
+	if err := store.SaveServerProfile(a.db, row); err != nil {
+		fail(w, profileSaveError(err))
+		return
+	}
+	a.serverProfiles[profile.id] = profile
+	respond(w, 201, profile.wire())
+}
+
+// updateServerProfile replaces a saved document and preference. A running
+// server is never stopped or relaunched: edits take effect on the next
+// launch, and a profile for an unavailable model file stays editable.
+func (a *App) updateServerProfile(w http.ResponseWriter, r *http.Request) {
+	body, ok := decodeServerProfileInput(w, r)
+	if !ok {
+		return
+	}
+	spec, err := a.normalizeProfileLaunch(body.Launch)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	profileID := r.PathValue("id")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	profile := a.serverProfiles[profileID]
+	if profile == nil {
+		jsonError(w, http.StatusNotFound, "no such server profile")
+		return
+	}
+	if other := a.profileByName(spec.Name); other != nil && other.id != profileID {
+		jsonError(w, http.StatusConflict, store.ErrProfileNameConflict.Error())
+		return
+	}
+	previous := *profile
+	profile.apiName = spec.Name
+	profile.autostart = body.Autostart
+	profile.launch = spec
+	profile.updated = time.Now().UTC()
+	if err := store.SaveServerProfile(a.db, profile.row()); err != nil {
+		*profile = previous // the working set keeps the last durable state
+		fail(w, profileSaveError(err))
+		return
+	}
+	respond(w, 200, profile.wire())
+}
+
+// deleteServerProfile removes the saved definition. A server launched from
+// it keeps running untouched; stopping belongs to the run API.
+func (a *App) deleteServerProfile(w http.ResponseWriter, r *http.Request) {
+	profileID := r.PathValue("id")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.serverProfiles[profileID] == nil {
+		jsonError(w, http.StatusNotFound, "no such server profile")
+		return
+	}
+	ok, err := store.DeleteServerProfile(a.db, profileID)
+	if err != nil {
+		fail(w, fmt.Errorf("could not delete the server profile: %v", err))
+		return
+	}
+	_ = ok // already gone from disk: the working-set entry goes too either way
+	delete(a.serverProfiles, profileID)
+	respond(w, 200, api.RemoveResult{Removed: true})
+}
+
+// launchServerProfile launches a saved profile on demand through the same
+// validated pipeline as a direct launch. The stored profile is never
+// modified: preference and launch settings survive a launch unchanged.
+func (a *App) launchServerProfile(w http.ResponseWriter, r *http.Request) {
+	profileID := r.PathValue("id")
+	a.mu.Lock()
+	profile := a.serverProfiles[profileID]
+	var snapshot serverProfile
+	if profile != nil {
+		snapshot = *profile
+	}
+	a.mu.Unlock()
+	if profile == nil {
+		jsonError(w, http.StatusNotFound, "no such server profile")
+		return
+	}
+	run, err := a.launchProfileSnapshot(&snapshot)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	respond(w, 201, run.Run)
+}
+
+func profileSaveError(err error) error {
+	if errors.Is(err, store.ErrProfileNameConflict) {
+		return err
+	}
+	return fmt.Errorf("could not save the server profile: %v", err)
 }

@@ -156,7 +156,24 @@ export default function App() {
                 <ServersView
                   runs={data.runs}
                   serverProfiles={data.server_profiles}
-                  onLaunchProfile={(profile) => setDraft({ startupProfileId: profile.id })}
+                  onLaunchProfile={(profile) =>
+                    call(
+                      `server-profiles/${encodeURIComponent(profile.id)}/launch`,
+                      'POST',
+                      undefined,
+                      `${profile.name} launched`,
+                    )
+                  }
+                  onEditProfile={(profile) => setDraft({ startupProfileId: profile.id, profileMode: 'edit' })}
+                  onDeleteProfile={(profile) =>
+                    call(
+                      `server-profiles/${encodeURIComponent(profile.id)}`,
+                      'DELETE',
+                      undefined,
+                      `${profile.name} deleted — any running server keeps running`,
+                    )
+                  }
+                  onAddProfile={() => setDraft({ profileMode: 'create' })}
                   onToggleAutostart={(profile, enabled) =>
                     call(
                       `server-profiles/${encodeURIComponent(profile.id)}/autostart`,

@@ -175,3 +175,33 @@ export const SpinnerIcon = (p: React.SVGProps<SVGSVGElement>) => (
     <path d="M12 3a9 9 0 1 0 9 9" />
   </Icon>
 )
+
+export const SaveIcon = (p: React.SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M5 3h11l3 3v15H5z" />
+    <path d="M8 3v5h7V3" />
+    <path d="M8 14h8v7H8z" />
+  </Icon>
+)
+
+export const PencilIcon = (p: React.SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M4 20h4L20 8l-4-4L4 16z" />
+    <path d="M14 6l4 4" />
+  </Icon>
+)
+
+export const TrashIcon = (p: React.SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M4 7h16" />
+    <path d="M9 7V4h6v3" />
+    <path d="M6 7l1 14h10l1-14" />
+    <path d="M10 11v6M14 11v6" />
+  </Icon>
+)
+
+export const PlusIcon = (p: React.SVGProps<SVGSVGElement>) => (
+  <Icon {...p}>
+    <path d="M12 5v14M5 12h14" />
+  </Icon>
+)
