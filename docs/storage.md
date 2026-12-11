@@ -12,17 +12,17 @@ managers to share one model or cache directory.
 Durable metadata lives in tables; large payloads stay ordinary files that are
 easy to inspect, back up next to the database, and delete without a migration:
 
-| Data                                                                  | Home                                            |
-| --------------------------------------------------------------------- | ----------------------------------------------- |
-| Download jobs, resume checkpoints, ETag/validators, errors            | `downloads` table                               |
-| Saved launch profiles incl. full prompt-cache configuration           | `profiles` table                                |
-| Saved server profiles with the autostart preference (id, unique name) | `server_profiles` table                         |
-| Run history (every managed process, live vs. historical)              | `runs` table                                    |
-| Cache namespace identity + retained storage policy                    | `cache_namespaces` table                        |
-| Snapshot metadata: checksums, indexed token prefixes, timestamps      | `cache_snapshots` table                         |
-| Import/migration bookkeeping markers                                  | `meta` table                                    |
-| GGUF models                                                           | files under `--models`                          |
-| KV snapshot blobs                                                     | `<id>.bin` files under each namespace directory |
+| Data                                                                          | Home                                            |
+| ----------------------------------------------------------------------------- | ----------------------------------------------- |
+| Download jobs, resume checkpoints, ETag/validators, errors                    | `downloads` table                               |
+| Saved launch profiles incl. full prompt-cache configuration                   | `profiles` table                                |
+| Saved server profiles with autostart and host-defaults mode (id, unique name) | `server_profiles` table                         |
+| Run history (every managed process, live vs. historical)                      | `runs` table                                    |
+| Cache namespace identity + retained storage policy                            | `cache_namespaces` table                        |
+| Snapshot metadata: checksums, indexed token prefixes, timestamps              | `cache_snapshots` table                         |
+| Import/migration bookkeeping markers                                          | `meta` table                                    |
+| GGUF models                                                                   | files under `--models`                          |
+| KV snapshot blobs                                                             | `<id>.bin` files under each namespace directory |
 
 Profiles may contain environment secrets and snapshot rows contain token
 prefixes (conversation data), so the database and its WAL sidecars are created
@@ -65,6 +65,13 @@ transaction per source:
   originals kept aside as `*.migrated`. A retried import replaces rows rather
   than duplicating them; a corrupt legacy file aborts startup untouched, so
   repairing or moving the file and restarting is always safe.
+
+Installations that launched servers from the retired YAML `profiles:` section
+move them with `opentambo migrate-profiles` (see
+[deployment.md](deployment.md)). The import records the migrated alias names
+under the marker `server_profiles.yaml_import`; reruns skip those names even
+if the row was since deleted, so a migration can never resurrect a saved
+server the operator removed or overwrite an edit made in the panel.
 
 Schema versions are tracked with `PRAGMA user_version` and migrated forward
 automatically, one transaction per version. A database newer than the running

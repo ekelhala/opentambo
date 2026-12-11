@@ -227,6 +227,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/server-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save a server profile without launching anything
+         * @description Validates the launch shape (alias, port, arguments, environment and cache policy) but never spawns a process; nothing runs until the profile is launched on demand or by autostart. The model file does not have to exist yet.
+         */
+        post: operations["createServerProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/server-profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace a saved profile's launch document and preference
+         * @description Edits take effect on the next launch; a running server is never stopped or relaunched. Profiles whose model file is unavailable remain editable.
+         */
+        put: operations["updateServerProfile"];
+        post?: never;
+        /**
+         * Delete a saved profile
+         * @description Removes only the saved definition; a server launched from it keeps running untouched.
+         */
+        delete: operations["deleteServerProfile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/server-profiles/{id}/autostart": {
         parameters: {
             query?: never;
@@ -243,6 +289,28 @@ export interface paths {
          * @description Changes only the durable preference; no process is started, stopped or relaunched. Works for profiles whose model file is unavailable.
          */
         post: operations["setServerProfileAutostart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/server-profiles/{id}/launch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Launch a saved profile on demand
+         * @description Runs the saved document through the same validated launch pipeline as a direct launch. The stored profile is never modified: its startup preference and launch settings survive a launch unchanged.
+         */
+        post: operations["launchServerProfile"];
         delete?: never;
         options?: never;
         head?: never;
@@ -595,6 +663,15 @@ export interface components {
         AutostartPreference: {
             enabled: boolean;
         };
+        /** @description Complete server definition for create and update: the saved launch document plus its startup preference. No process is started or changed by either call. The request-only launch fields (autostart and profile_id inside launch) must stay absent; the envelope carries the preference. */
+        ServerProfileInput: {
+            /** @description Start this server automatically when OpenTambo starts */
+            autostart: boolean;
+            launch: components["schemas"]["Launch"];
+        };
+        RemoveResult: {
+            removed: boolean;
+        };
         StateSettings: {
             /** @description Models directory served by this manager */
             models: string;
@@ -942,6 +1019,81 @@ export interface operations {
             };
         };
     };
+    createServerProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerProfileInput"];
+            };
+        };
+        responses: {
+            /** @description Saved profile */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerProfile"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    updateServerProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServerProfileInput"];
+            };
+        };
+        responses: {
+            /** @description Updated profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerProfile"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteServerProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Profile removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoveResult"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     setServerProfileAutostart: {
         parameters: {
             query?: never;
@@ -964,6 +1116,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServerProfile"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    launchServerProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Supervised run */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
                 };
             };
             default: components["responses"]["Error"];

@@ -71,7 +71,6 @@ type App struct {
 	contextSize  int
 	gpuLayers    int
 	maxTotal     int64
-	profilesCfg  map[string]config.EffectiveProfile
 }
 
 func copyStringMap(src map[string]string) map[string]string {
@@ -143,7 +142,6 @@ func NewWithConfig(models, binary, data string, parallel int, cfg *config.Effect
 	a.cacheEnabled = cacheEnabled
 	a.maxTotal = maxTotal
 	if cfg != nil {
-		a.profilesCfg = cfg.Profiles
 		a.launchArgs = append([]string{}, cfg.Launch.Args...)
 	}
 	a.proxyTransport = &http.Transport{ResponseHeaderTimeout: 10 * time.Minute}
@@ -224,7 +222,11 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/runs/{id}/stop", a.stopRun)
 	mux.HandleFunc("GET /api/runs/{id}/logs", a.logs)
 	mux.HandleFunc("GET /api/runs/{id}/health", a.health)
+	mux.HandleFunc("POST /api/server-profiles", a.createServerProfile)
+	mux.HandleFunc("PUT /api/server-profiles/{id}", a.updateServerProfile)
+	mux.HandleFunc("DELETE /api/server-profiles/{id}", a.deleteServerProfile)
 	mux.HandleFunc("POST /api/server-profiles/{id}/autostart", a.setServerProfileAutostart)
+	mux.HandleFunc("POST /api/server-profiles/{id}/launch", a.launchServerProfile)
 	mux.HandleFunc("GET /api/cache", a.cacheSummary)
 	mux.HandleFunc("DELETE /api/cache/{id}", a.cacheDelete)
 	mux.HandleFunc("POST /api/cache/prune", a.cachePrune)

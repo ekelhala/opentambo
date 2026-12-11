@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ChevronRightIcon } from '@/components/icons'
+import { ChevronRightIcon, PencilIcon, PlayIcon, PlusIcon, TrashIcon } from '@/components/icons'
 import { CacheBadge } from '@/components/cache-status'
 import { Button } from '@/components/ui/button'
 import { StatusPill } from '@/components/status-pill'
@@ -51,11 +51,17 @@ export function ServersView({
   runs,
   serverProfiles,
   onLaunchProfile,
+  onEditProfile,
+  onDeleteProfile,
+  onAddProfile,
   onToggleAutostart,
 }: {
   runs: Run[]
   serverProfiles: ServerProfile[]
-  onLaunchProfile: (profile: ServerProfile) => void
+  onLaunchProfile: (profile: ServerProfile) => Promise<void> | void
+  onEditProfile: (profile: ServerProfile) => void
+  onDeleteProfile: (profile: ServerProfile) => Promise<void> | void
+  onAddProfile: () => void
   onToggleAutostart: (profile: ServerProfile, enabled: boolean) => Promise<void> | void
 }) {
   // The API model names an opted-in startup profile claims; a live run with
@@ -76,38 +82,61 @@ export function ServersView({
           </p>
         )}
       </div>
-      <StartupServers
+      <SavedServers
         profiles={sortedProfiles}
         onLaunchProfile={onLaunchProfile}
+        onEditProfile={onEditProfile}
+        onDeleteProfile={onDeleteProfile}
+        onAddProfile={onAddProfile}
         onToggleAutostart={onToggleAutostart}
       />
     </div>
   )
 }
 
-function StartupServers({
+function SavedServers({
   profiles,
   onLaunchProfile,
+  onEditProfile,
+  onDeleteProfile,
+  onAddProfile,
   onToggleAutostart,
 }: {
   profiles: ServerProfile[]
-  onLaunchProfile: (profile: ServerProfile) => void
+  onLaunchProfile: (profile: ServerProfile) => Promise<void> | void
+  onEditProfile: (profile: ServerProfile) => void
+  onDeleteProfile: (profile: ServerProfile) => Promise<void> | void
+  onAddProfile: () => void
   onToggleAutostart: (profile: ServerProfile, enabled: boolean) => Promise<void> | void
 }) {
-  if (!profiles.length) return null
   return (
     <section className="mt-6">
-      <h3 className="pane-title">Saved servers</h3>
+      <div className="flex flex-wrap items-center gap-3">
+        <h3 className="pane-title">Saved servers</h3>
+        <span className="grow" />
+        <Button variant="secondary" size="sm" onClick={onAddProfile}>
+          <PlusIcon /> Add saved server
+        </Button>
+      </div>
       <p className="pane-lede">
-        Launch settings you have kept. Ones set to <strong>start when OpenTambo starts</strong> relaunch automatically
-        after a restart or reboot; toggling is saved on its own and never stops a running server.
+        Kept launch definitions, independent of any running process. Ones set to{' '}
+        <strong>start when OpenTambo starts</strong> relaunch automatically after a restart or reboot; the toggle saves
+        on its own and never stops a running server. Editing or deleting a saved server leaves anything already running
+        alone.
       </p>
+      {!profiles.length && (
+        <p className="border border-dashed border-[var(--t-line)] py-8 text-center text-sm text-[var(--t-text-2)]">
+          No saved servers yet. Tick <em>Start when OpenTambo starts</em> when launching, or add one here.
+        </p>
+      )}
       <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
         {profiles.map((profile) => (
-          <StartupServerRow
+          <SavedServerRow
             key={profile.id}
             profile={profile}
             onLaunch={onLaunchProfile}
+            onEdit={onEditProfile}
+            onDelete={onDeleteProfile}
             onToggle={onToggleAutostart}
           />
         ))}
@@ -116,18 +145,23 @@ function StartupServers({
   )
 }
 
-function StartupServerRow({
+function SavedServerRow({
   profile,
   onLaunch,
+  onEdit,
+  onDelete,
   onToggle,
 }: {
   profile: ServerProfile
-  onLaunch: (profile: ServerProfile) => void
+  onLaunch: (profile: ServerProfile) => Promise<void> | void
+  onEdit: (profile: ServerProfile) => void
+  onDelete: (profile: ServerProfile) => Promise<void> | void
   onToggle: (profile: ServerProfile, enabled: boolean) => Promise<void> | void
 }) {
   const [busy, setBusy] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   return (
-    <div className="flex items-center gap-3.5 rounded-[var(--t-r-2)] border border-[var(--t-line)] px-3.5 py-2.5">
+    <div className="flex flex-wrap items-center gap-3 rounded-[var(--t-r-2)] border border-[var(--t-line)] px-3.5 py-2.5">
       <button
         className="shrink-0 cursor-pointer border-0 bg-transparent p-0"
         aria-pressed={profile.autostart}
@@ -159,9 +193,48 @@ function StartupServerRow({
           <span className="shrink-0">gpu {profile.launch.gpu_layers}</span>
         </span>
       </span>
-      <Button variant="secondary" size="sm" className="shrink-0" onClick={() => onLaunch(profile)}>
-        <ChevronRightIcon /> Launch
-      </Button>
+      <span className="flex shrink-0 items-center gap-1.5">
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={async () => {
+            setBusy(true)
+            try {
+              await onLaunch(profile)
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          <PlayIcon /> Launch
+        </Button>
+        <Button variant="secondary" size="sm" aria-label={`Edit ${profile.name}`} onClick={() => onEdit(profile)}>
+          <PencilIcon />
+          <span className="max-sm:hidden">Edit</span>
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          aria-label={confirmDelete ? `Confirm deleting ${profile.name}` : `Delete ${profile.name}`}
+          onClick={async () => {
+            if (!confirmDelete) {
+              setConfirmDelete(true)
+              return
+            }
+            setBusy(true)
+            try {
+              await onDelete(profile)
+            } finally {
+              setConfirmDelete(false)
+              setBusy(false)
+            }
+          }}
+          onBlur={() => setConfirmDelete(false)}
+        >
+          <TrashIcon />
+          <span>{confirmDelete ? 'Confirm?' : 'Delete'}</span>
+        </Button>
+      </span>
     </div>
   )
 }

@@ -256,15 +256,38 @@ func TestParseArgsInvalidYamlFails(t *testing.T) {
 }
 
 func TestConfigCheckReportsValidFile(t *testing.T) {
-	path := stageConfig(t, yamlWith("127.0.0.1:8123", t.TempDir())+
-		"profiles:\n  tiny:\n    model: m.gguf\n    port: 8123\n    autostart: true\n")
+	path := stageConfig(t, yamlWith("127.0.0.1:8123", t.TempDir()))
 	var stdout bytes.Buffer
 	if err := runConfigCheck([]string{"--config", path}, &stdout); err != nil {
 		t.Fatal(err)
 	}
 	out := stdout.String()
-	if !strings.Contains(out, "configuration OK") || !strings.Contains(out, "profile tiny") {
+	if !strings.Contains(out, "configuration OK") {
 		t.Errorf("unexpected report: %s", out)
+	}
+}
+
+func TestConfigCheckRejectsLegacyProfilesBlock(t *testing.T) {
+	path := stageConfig(t, yamlWith("127.0.0.1:8123", t.TempDir())+
+		"profiles:\n  tiny:\n    model: m.gguf\n    port: 8123\n    autostart: true\n")
+	var stdout bytes.Buffer
+	err := runConfigCheck([]string{"--config", path}, &stdout)
+	if err == nil {
+		t.Fatalf("a profiles block must be rejected; output: %s", stdout.String())
+	}
+	// The rejection is actionable: it names the entries and the command.
+	if !strings.Contains(err.Error(), "migrate-profiles") || !strings.Contains(err.Error(), "tiny") {
+		t.Fatalf("rejection is not actionable: %v", err)
+	}
+}
+
+func TestServeStartupRejectsLegacyProfilesBlock(t *testing.T) {
+	path := stageConfig(t, yamlWith("127.0.0.1:8123", t.TempDir())+
+		"profiles:\n  tiny:\n    model: m.gguf\n    port: 8123\n    autostart: true\n")
+	if _, _, err := parseArgs([]string{"--config", path}, func(string) string { return "" }); err == nil {
+		t.Fatal("serve must refuse to start with a legacy profiles block")
+	} else if !strings.Contains(err.Error(), "migrate-profiles") {
+		t.Fatalf("serve startup rejection is not actionable: %v", err)
 	}
 }
 

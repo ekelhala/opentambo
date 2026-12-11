@@ -11,14 +11,14 @@ import (
 // newer than this binary is rejected outright rather than silently
 // downgraded.
 
-const currentSchemaVersion = 2
+const currentSchemaVersion = 3
 
 type migration struct {
 	version int
 	apply   func(tx *sql.Tx) error
 }
 
-var migrations = []migration{{version: 1, apply: applyV1}, {version: 2, apply: applyV2}}
+var migrations = []migration{{version: 1, apply: applyV1}, {version: 2, apply: applyV2}, {version: 3, apply: applyV3}}
 
 // Migrate brings the database schema up to currentSchemaVersion.
 func Migrate(db *sql.DB) error {
@@ -174,5 +174,21 @@ CREATE TABLE server_profiles (
 
 func applyV2(tx *sql.Tx) error {
 	_, err := tx.Exec(schemaV2)
+	return err
+}
+
+const schemaV3 = `
+-- Web-managed server profiles (cutover plan): how host launch defaults
+-- layer under the saved document. 'inherit' is the web convention —
+-- launch_defaults.args sit below the saved args on every launch, so
+-- changing a host default reaches existing profiles. 'absolute' marks
+-- profiles imported from legacy YAML, whose args replaced the inherited
+-- ones; their documents carry the exact final specification and are
+-- launched as saved. Existing rows keep 'inherit'.
+ALTER TABLE server_profiles ADD COLUMN defaults_mode TEXT NOT NULL DEFAULT 'inherit'
+`
+
+func applyV3(tx *sql.Tx) error {
+	_, err := tx.Exec(schemaV3)
 	return err
 }

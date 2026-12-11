@@ -1,6 +1,12 @@
 import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { startupIntentFields, startupProfileFor } from '@/components/launch-dialog'
+import {
+  buildLaunchSpec,
+  cacheAdvancedFrom,
+  startupIntentFields,
+  startupProfileFor,
+  type LaunchSpecFields,
+} from '@/components/launch-dialog'
 import { ServersView } from '@/views/servers'
 import type { Launch, Run, ServerProfile, State } from '@/lib/api'
 
@@ -60,6 +66,14 @@ const noop = () => {}
 
 const startupProfile: ServerProfile = { id: 'p1', name: 'smol', autostart: true, launch }
 
+const viewProps = {
+  onLaunchProfile: noop,
+  onEditProfile: noop,
+  onDeleteProfile: noop,
+  onAddProfile: noop,
+  onToggleAutostart: noop,
+}
+
 test('startup selection follows only an explicit profile id', () => {
   const state = makeState({
     server_profiles: [startupProfile],
@@ -84,6 +98,53 @@ test('startup intent is absent for ad hoc launches and precise otherwise', () =>
   expect(startupIntentFields(startupProfile, false)).toEqual({ profile_id: 'p1', autostart: false })
 })
 
+function specFields(overrides: Partial<LaunchSpecFields> = {}): LaunchSpecFields {
+  return {
+    name: 'smol',
+    model: 'unsloth/smol.gguf',
+    context: '8192',
+    gpu: '0',
+    port: '8080',
+    args: ['--temp', '0.2'],
+    env: {},
+    promptCache: false,
+    savedCache: undefined,
+    advanced: { maxBytes: '', maxEntryBytes: '', ttlSeconds: '', minReuseTokens: '' },
+    ...overrides,
+  }
+}
+
+test('buildLaunchSpec normalizes numbers and the cache block', () => {
+  const spec = buildLaunchSpec(specFields())
+  expect(spec.context).toBe(8192)
+  expect(spec.gpu_layers).toBe(0)
+  expect(spec.port).toBe(8080)
+  expect(spec.args).toEqual(['--temp', '0.2'])
+  expect(spec.prompt_cache?.enabled).toBe(false)
+  // No advanced input and nothing saved: limits stay at zero (server default).
+  expect(spec.prompt_cache?.max_bytes).toBeUndefined()
+})
+
+test('buildLaunchSpec keeps saved limits and applies typed overrides', () => {
+  const saved = { enabled: true, max_bytes: 4096, max_entry_bytes: 1024, ttl_seconds: 600, min_reuse_tokens: 256 }
+  const kept = buildLaunchSpec(specFields({ promptCache: true, savedCache: saved }))
+  expect(kept.prompt_cache).toEqual(saved)
+  const edited = buildLaunchSpec(
+    specFields({
+      promptCache: true,
+      savedCache: saved,
+      advanced: { maxBytes: '8192', maxEntryBytes: '', ttlSeconds: '90', minReuseTokens: '' },
+    }),
+  )
+  expect(edited.prompt_cache).toEqual({ ...saved, max_bytes: 8192, ttl_seconds: 90 })
+})
+
+test('cacheAdvancedFrom turns saved numbers into form text and zeroes into blanks', () => {
+  expect(cacheAdvancedFrom(undefined)).toEqual({ maxBytes: '', maxEntryBytes: '', ttlSeconds: '', minReuseTokens: '' })
+  expect(cacheAdvancedFrom({ enabled: true, max_bytes: 4096, ttl_seconds: 0 }).maxBytes).toBe('4096')
+  expect(cacheAdvancedFrom({ enabled: true, max_bytes: 4096, ttl_seconds: 0 }).ttlSeconds).toBe('')
+})
+
 function makeRun(name: string, status: Run['status']): Run {
   return {
     id: `run-${name}`,
@@ -96,40 +157,35 @@ function makeRun(name: string, status: Run['status']): Run {
 }
 
 test('servers view renders the saved servers section and its autostart badges', () => {
-  const profile: ServerProfile = { id: 'p1', name: 'smol', autostart: true, launch }
   const html = renderToStaticMarkup(
-    <ServersView
-      runs={[makeRun('smol', 'running')]}
-      serverProfiles={[profile]}
-      onLaunchProfile={noop}
-      onToggleAutostart={noop}
-    />,
+    <ServersView runs={[makeRun('smol', 'running')]} serverProfiles={[startupProfile]} {...viewProps} />,
   )
   expect(html).toContain('Saved servers')
   // The live run carrying an opted-in name shows the autostart badge.
   expect(html).toContain('autostart')
-  // And the saved section shows the preference state.
+  // And the saved section shows the preference state plus the actions.
   expect(html).toContain('autostart on')
+  expect(html).toContain('aria-pressed="true"')
+  expect(html).toContain('Edit smol')
+  expect(html).toContain('Delete smol')
+  expect(html).toContain('Add saved server')
 })
 
-test('servers view omits the saved section when there are no profiles', () => {
+test('servers view keeps the management section even with nothing saved', () => {
   const html = renderToStaticMarkup(
-    <ServersView
-      runs={[makeRun('solo', 'running')]}
-      serverProfiles={[]}
-      onLaunchProfile={noop}
-      onToggleAutostart={noop}
-    />,
+    <ServersView runs={[makeRun('solo', 'running')]} serverProfiles={[]} {...viewProps} />,
   )
-  expect(html).not.toContain('Saved servers')
-  expect(html).not.toContain('autostart')
+  expect(html).toContain('Saved servers')
+  expect(html).toContain('Add saved server')
+  // A never-saved run shows no autostart badge anywhere.
+  expect(html).not.toContain('autostart on')
+  expect(html).not.toContain('autostart off')
 })
 
 test('servers view shows an off badge for a saved-but-disabled profile', () => {
   const profile: ServerProfile = { id: 'p1', name: 'smol', autostart: false, launch }
-  const html = renderToStaticMarkup(
-    <ServersView runs={[]} serverProfiles={[profile]} onLaunchProfile={noop} onToggleAutostart={noop} />,
-  )
+  const html = renderToStaticMarkup(<ServersView runs={[]} serverProfiles={[profile]} {...viewProps} />)
   expect(html).toContain('Saved servers')
   expect(html).toContain('autostart off')
+  expect(html).toContain('Enable autostart for smol')
 })

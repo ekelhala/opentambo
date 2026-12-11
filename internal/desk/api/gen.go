@@ -374,6 +374,11 @@ type Quantization struct {
 	Size       int64 `json:"size"`
 }
 
+// RemoveResult defines model for RemoveResult.
+type RemoveResult struct {
+	Removed bool `json:"removed"`
+}
+
 // RepositoryFile defines model for RepositoryFile.
 type RepositoryFile struct {
 	Name string `json:"name"`
@@ -445,6 +450,15 @@ type ServerProfile struct {
 	Name string `json:"name"`
 }
 
+// ServerProfileInput Complete server definition for create and update: the saved launch document plus its startup preference. No process is started or changed by either call. The request-only launch fields (autostart and profile_id inside launch) must stay absent; the envelope carries the preference.
+type ServerProfileInput struct {
+	// Autostart Start this server automatically when OpenTambo starts
+	Autostart bool `json:"autostart"`
+
+	// Launch Configuration for one managed llama-server process
+	Launch Launch `json:"launch"`
+}
+
 // StartupResult Outcome of the startup preference a launch request carried. The run itself is unaffected either way: saved reports whether the durable server profile now matches the request, and error explains why it does not.
 type StartupResult struct {
 	Error string `json:"error,omitempty"`
@@ -506,6 +520,12 @@ type AddDownloadsJSONRequestBody = DownloadRequest
 
 // LaunchRunJSONRequestBody defines body for LaunchRun for application/json ContentType.
 type LaunchRunJSONRequestBody = Launch
+
+// CreateServerProfileJSONRequestBody defines body for CreateServerProfile for application/json ContentType.
+type CreateServerProfileJSONRequestBody = ServerProfileInput
+
+// UpdateServerProfileJSONRequestBody defines body for UpdateServerProfile for application/json ContentType.
+type UpdateServerProfileJSONRequestBody = ServerProfileInput
 
 // SetServerProfileAutostartJSONRequestBody defines body for SetServerProfileAutostart for application/json ContentType.
 type SetServerProfileAutostartJSONRequestBody = AutostartPreference

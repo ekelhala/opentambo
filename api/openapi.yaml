@@ -252,6 +252,74 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/server-profiles:
+    post:
+      operationId: createServerProfile
+      summary: Save a server profile without launching anything
+      description: >-
+        Validates the launch shape (alias, port, arguments, environment and
+        cache policy) but never spawns a process; nothing runs until the
+        profile is launched on demand or by autostart. The model file does
+        not have to exist yet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServerProfileInput'
+      responses:
+        '201':
+          description: Saved profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerProfile'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/server-profiles/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      operationId: updateServerProfile
+      summary: Replace a saved profile's launch document and preference
+      description: >-
+        Edits take effect on the next launch; a running server is never
+        stopped or relaunched. Profiles whose model file is unavailable
+        remain editable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServerProfileInput'
+      responses:
+        '200':
+          description: Updated profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerProfile'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteServerProfile
+      summary: Delete a saved profile
+      description: >-
+        Removes only the saved definition; a server launched from it keeps
+        running untouched.
+      responses:
+        '200':
+          description: Profile removed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemoveResult'
+        default:
+          $ref: '#/components/responses/Error'
   /api/server-profiles/{id}/autostart:
     parameters:
       - name: id
@@ -278,6 +346,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ServerProfile'
+        default:
+          $ref: '#/components/responses/Error'
+  /api/server-profiles/{id}/launch:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: launchServerProfile
+      summary: Launch a saved profile on demand
+      description: >-
+        Runs the saved document through the same validated launch pipeline
+        as a direct launch. The stored profile is never modified: its
+        startup preference and launch settings survive a launch unchanged.
+      responses:
+        '201':
+          description: Supervised run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Run'
         default:
           $ref: '#/components/responses/Error'
   /api/cache/prune:
@@ -907,6 +998,27 @@ components:
       required: [enabled]
       properties:
         enabled:
+          type: boolean
+    ServerProfileInput:
+      type: object
+      description: >-
+        Complete server definition for create and update: the saved launch
+        document plus its startup preference. No process is started or
+        changed by either call. The request-only launch fields (autostart
+        and profile_id inside launch) must stay absent; the envelope carries
+        the preference.
+      required: [autostart, launch]
+      properties:
+        autostart:
+          type: boolean
+          description: Start this server automatically when OpenTambo starts
+        launch:
+          $ref: '#/components/schemas/Launch'
+    RemoveResult:
+      type: object
+      required: [removed]
+      properties:
+        removed:
           type: boolean
     StateSettings:
       type: object

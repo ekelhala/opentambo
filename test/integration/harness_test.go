@@ -452,7 +452,7 @@ func startManager(t *testing.T, llamaBinary string) *manager {
 // startManagerWith restarts a manager over an existing data directory when
 // dataDir is set, which is how the suite proves state and prompt-cache
 // survival across an OpenTambo restart. extraArgs carry additional operator
-// flags (for example --config for YAML coexistence scenarios).
+// flags (for example --config for system-only configuration scenarios).
 func startManagerWith(t *testing.T, llamaBinary, dataDir string, extraArgs []string) *manager {
 	t.Helper()
 	port, err := freePort()

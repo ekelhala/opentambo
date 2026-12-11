@@ -74,7 +74,7 @@ func TestContractCoversOwnedRoutesOnly(t *testing.T) {
 	for _, p := range doc.Paths.InMatchingOrder() {
 		seen[p] = true
 	}
-	for _, want := range []string{"/api/state", "/api/downloads", "/api/downloads/{id}/cancel", "/api/downloads/{id}/resume", "/api/repository", "/api/runs", "/api/runs/{id}/stop", "/api/runs/{id}/logs", "/api/runs/{id}/health", "/api/server-profiles/{id}/autostart", "/api/cache", "/api/cache/prune", "/api/cache/{id}", "/api/models", "/health", "/healthz"} {
+	for _, want := range []string{"/api/state", "/api/downloads", "/api/downloads/{id}/cancel", "/api/downloads/{id}/resume", "/api/repository", "/api/runs", "/api/runs/{id}/stop", "/api/runs/{id}/logs", "/api/runs/{id}/health", "/api/server-profiles", "/api/server-profiles/{id}", "/api/server-profiles/{id}/autostart", "/api/server-profiles/{id}/launch", "/api/cache", "/api/cache/prune", "/api/cache/{id}", "/api/models", "/health", "/healthz"} {
 		if !seen[want] {
 			t.Fatalf("contract missing owned route %q", want)
 		}
@@ -251,6 +251,75 @@ func TestStartupPreferenceRoundTripsThroughTheContract(t *testing.T) {
 	validateResponse(t, doc, "/api/server-profiles/{id}/autostart", "POST", missingRec.Code, missingRec.Body.Bytes())
 	badRec := request(t, a, "POST", "/api/server-profiles/"+run.Startup.ProfileID+"/autostart", `{}`)
 	validateResponse(t, doc, "/api/server-profiles/{id}/autostart", "POST", badRec.Code, badRec.Body.Bytes())
+}
+
+// TestServerProfileCRUDThroughTheContract validates the full management
+// surface against the schema: create without launching, on-demand launch,
+// update, delete, and the Error shape for every failure path.
+func TestServerProfileCRUDThroughTheContract(t *testing.T) {
+	doc := loadContract(t)
+	a := testApp(t, fakeChildBinary(t))
+	writeShelfModel(t, a, "manage.gguf")
+
+	createRec := request(t, a, "POST", "/api/server-profiles", profileBody(t, false, map[string]any{
+		"name": "manage", "model": "manage.gguf", "port": 18330,
+		"context": 8192, "gpu_layers": 0, "args": []string{}, "env": map[string]string{},
+	}))
+	validateResponse(t, doc, "/api/server-profiles", "POST", createRec.Code, createRec.Body.Bytes())
+	if createRec.Code != 201 {
+		t.Fatalf("create = %d %s", createRec.Code, createRec.Body.String())
+	}
+	var profile api.ServerProfile
+	if err := json.Unmarshal(createRec.Body.Bytes(), &profile); err != nil {
+		t.Fatal(err)
+	}
+	if len(getState(t, a).Runs) != 0 {
+		t.Fatal("creating a profile must not spawn a process")
+	}
+
+	// Failure shapes come from the contract's default Error schema.
+	dupRec := request(t, a, "POST", "/api/server-profiles", profileBody(t, false, map[string]any{
+		"name": "manage", "model": "manage.gguf", "port": 18331,
+		"context": 8192, "gpu_layers": 0, "args": []string{}, "env": map[string]string{},
+	}))
+	validateResponse(t, doc, "/api/server-profiles", "POST", dupRec.Code, dupRec.Body.Bytes())
+	badRec := request(t, a, "POST", "/api/server-profiles", `{"autostart": false}`)
+	validateResponse(t, doc, "/api/server-profiles", "POST", badRec.Code, badRec.Body.Bytes())
+
+	launchRec := request(t, a, "POST", "/api/server-profiles/"+profile.ID+"/launch", "")
+	validateResponse(t, doc, "/api/server-profiles/{id}/launch", "POST", launchRec.Code, launchRec.Body.Bytes())
+	if launchRec.Code != 201 {
+		t.Fatalf("launch = %d %s", launchRec.Code, launchRec.Body.String())
+	}
+	var run api.Run
+	if err := json.Unmarshal(launchRec.Body.Bytes(), &run); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { request(t, a, "POST", "/api/runs/"+run.ID+"/stop", "{}") })
+
+	updateRec := request(t, a, "PUT", "/api/server-profiles/"+profile.ID, profileBody(t, true, map[string]any{
+		"name": "manage", "model": "manage.gguf", "port": 18332,
+		"context": 4096, "gpu_layers": 0, "args": []string{}, "env": map[string]string{},
+	}))
+	validateResponse(t, doc, "/api/server-profiles/{id}", "PUT", updateRec.Code, updateRec.Body.Bytes())
+	if updateRec.Code != 200 {
+		t.Fatalf("update = %d %s", updateRec.Code, updateRec.Body.String())
+	}
+	missingRec := request(t, a, "PUT", "/api/server-profiles/missing", profileBody(t, true, map[string]any{
+		"name": "gone", "model": "manage.gguf", "port": 18333,
+		"context": 4096, "gpu_layers": 0, "args": []string{}, "env": map[string]string{},
+	}))
+	validateResponse(t, doc, "/api/server-profiles/{id}", "PUT", missingRec.Code, missingRec.Body.Bytes())
+
+	deleteRec := request(t, a, "DELETE", "/api/server-profiles/"+profile.ID, "")
+	validateResponse(t, doc, "/api/server-profiles/{id}", "DELETE", deleteRec.Code, deleteRec.Body.Bytes())
+	if deleteRec.Code != 200 {
+		t.Fatalf("delete = %d %s", deleteRec.Code, deleteRec.Body.String())
+	}
+	afterDelete := request(t, a, "DELETE", "/api/server-profiles/"+profile.ID, "")
+	validateResponse(t, doc, "/api/server-profiles/{id}", "DELETE", afterDelete.Code, afterDelete.Body.Bytes())
+	launchMissing := request(t, a, "POST", "/api/server-profiles/missing/launch", "")
+	validateResponse(t, doc, "/api/server-profiles/{id}/launch", "POST", launchMissing.Code, launchMissing.Body.Bytes())
 }
 
 // TestGeneratedCacheStatusMatchesContract pins issue #13's drift class in Go:

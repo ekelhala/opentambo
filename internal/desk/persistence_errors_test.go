@@ -90,14 +90,20 @@ func TestStartupFailsOnUndecodableRows(t *testing.T) {
 		},
 		{
 			name: "server profile document",
-			breakSQL: []string{`INSERT INTO server_profiles (id, api_name, model, spec_json, autostart, created, updated)
-				VALUES ('sp', 'sp', 'm.gguf', 'oops', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`},
+			breakSQL: []string{`INSERT INTO server_profiles (id, api_name, model, spec_json, autostart, defaults_mode, created, updated)
+				VALUES ('sp', 'sp', 'm.gguf', 'oops', 0, 'inherit', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`},
 			wantErr: "read server profile sp",
 		},
 		{
+			name: "server profile defaults mode",
+			breakSQL: []string{`INSERT INTO server_profiles (id, api_name, model, spec_json, autostart, defaults_mode, created, updated)
+				VALUES ('sm', 'sm', 'm.gguf', '{"name":"sm","model":"m.gguf","context":512,"gpu_layers":0,"port":8080,"args":[],"env":{}}', 0, 'sideways', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`},
+			wantErr: "unknown defaults mode",
+		},
+		{
 			name: "server profile timestamp",
-			breakSQL: []string{`INSERT INTO server_profiles (id, api_name, model, spec_json, autostart, created, updated)
-				VALUES ('st', 'st', 'm.gguf', '{}', 0, 'garbage', '2026-01-01T00:00:00Z')`},
+			breakSQL: []string{`INSERT INTO server_profiles (id, api_name, model, spec_json, autostart, defaults_mode, created, updated)
+				VALUES ('st', 'st', 'm.gguf', '{}', 0, 'inherit', 'garbage', '2026-01-01T00:00:00Z')`},
 			wantErr: "read server profiles",
 		},
 	}

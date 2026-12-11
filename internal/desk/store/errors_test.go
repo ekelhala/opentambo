@@ -354,11 +354,14 @@ func TestClosedStorePropagatesServerProfileErrors(t *testing.T) {
 		call func() error
 	}{
 		{"SaveServerProfile", func() error {
-			return SaveServerProfile(db, ServerProfile{ID: "p", APIName: "p", Created: when, Updated: when})
+			return SaveServerProfile(db, profileRow("p", "p", "m.gguf", false, when))
 		}},
 		{"ServerProfiles", func() error { _, err := ServerProfiles(db); return err }},
 		{"ServerProfileByID", func() error { _, _, err := ServerProfileByID(db, "p"); return err }},
 		{"SetServerProfileAutostart", func() error { _, err := SetServerProfileAutostart(db, "p", true, when); return err }},
+		{"DeleteServerProfile", func() error { _, err := DeleteServerProfile(db, "p"); return err }},
+		{"ServerProfileImportMarker", func() error { _, err := ServerProfileImportMarker(db); return err }},
+		{"ImportServerProfiles", func() error { _, err := ImportServerProfiles(db, nil); return err }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -374,8 +377,8 @@ func TestClosedStorePropagatesServerProfileErrors(t *testing.T) {
 func insertRawProfileRow(t *testing.T, db *sql.DB, id, autostart, created, updated string) {
 	t.Helper()
 	if _, err := db.Exec(`INSERT INTO server_profiles
-		(id, api_name, model, spec_json, autostart, created, updated)
-		VALUES (?, ?, 'm.gguf', '{}', ?, ?, ?)`, id, id, autostart, created, updated); err != nil {
+		(id, api_name, model, spec_json, autostart, defaults_mode, created, updated)
+		VALUES (?, ?, 'm.gguf', '{}', ?, 'inherit', ?, ?)`, id, id, autostart, created, updated); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -411,4 +414,59 @@ func TestCorruptedServerProfileRowsFailReads(t *testing.T) {
 			t.Fatalf("ServerProfileByID with corrupt updated = %v", err)
 		}
 	})
+}
+
+func TestCorruptedProfileImportMarkerFailsReads(t *testing.T) {
+	_, db := openTestStore(t)
+	if err := SetMeta(db, ProfilesImportMarkerKey, "not json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ServerProfileImportMarker(db); err == nil || !strings.Contains(err.Error(), "corrupt") {
+		t.Fatalf("marker with garbage JSON = %v, want a corrupt error", err)
+	}
+	// The import refuses to proceed on a marker it cannot read, so it can
+	// never silently re-import over damaged bookkeeping.
+	if _, err := ImportServerProfiles(db, []ServerProfile{profileRow("i", "a", "a.gguf", true, time.Now().UTC())}); err == nil {
+		t.Fatal("ImportServerProfiles proceeded over a corrupt marker")
+	}
+}
+
+func TestProfileImportFailsOnEveryBrokenStep(t *testing.T) {
+	row := profileRow("i", "alpha", "a.gguf", true, time.Now().UTC())
+	cases := []struct {
+		name     string
+		breakSQL []string
+	}{
+		{"marker read", []string{`DROP TABLE meta`}},
+		{"claimed names read", []string{`DROP TABLE server_profiles`}},
+		{"profile insert", []string{
+			`CREATE TRIGGER block_profile_insert BEFORE INSERT ON server_profiles
+			 BEGIN SELECT RAISE(ABORT, 'inserts blocked'); END`,
+		}},
+		{"marker write", []string{
+			`CREATE TRIGGER block_meta_insert BEFORE INSERT ON meta
+			 BEGIN SELECT RAISE(ABORT, 'meta blocked'); END`,
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, db := openTestStore(t)
+			for _, stmt := range c.breakSQL {
+				if _, err := db.Exec(stmt); err != nil {
+					t.Fatalf("break: %v", err)
+				}
+			}
+			if _, err := ImportServerProfiles(db, []ServerProfile{row}); err == nil {
+				t.Fatal("import succeeded over a broken store")
+			}
+			// The transaction is all-or-nothing: no half-written marker.
+			remaining, err := ServerProfileImportMarker(db)
+			if err != nil && !strings.Contains(err.Error(), "no such table") {
+				t.Fatal(err)
+			}
+			if len(remaining) != 0 {
+				t.Fatalf("failed import moved the marker: %v", remaining)
+			}
+		})
+	}
 }
