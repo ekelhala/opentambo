@@ -47,6 +47,42 @@ func (a *App) launch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	// Startup preferences are request intent validated before anything
+	// spawns: a launch targeting an unknown profile never starts a child.
+	intent, err := a.parseLaunchIntent(spec)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	// The profile keeps exactly what the operator set, before host defaults
+	// merge, so replay applies those defaults exactly once.
+	saved := spec
+	saved.Autostart, saved.ProfileID = nil, nil
+	spec.Autostart, spec.ProfileID = nil, nil // the intent is never part of the recorded run
+	spec = a.applyLaunchDefaults(spec)
+	run, err := a.launchResolved(spec)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if intent != nil {
+		// The child is already spawning: a profile save failure can only
+		// report itself, it never unwinds the supervised run.
+		run.Startup = a.applyLaunchIntent(intent, saved)
+		if !run.Startup.Saved && run.Error == "" {
+			run.Error = "Autostart preference was not saved: " + run.Startup.Error
+		}
+	}
+	respond(w, 201, run.Run)
+}
+
+// applyLaunchDefaults layers operator configuration (#17) under an explicit
+// launch spec: launch_defaults.args sit below explicit client args so a
+// launch from the UI always wins, and prompt_cache.defaults.enabled makes
+// caching the default for launches that do not state a preference. The HTTP
+// handler and startup replay share this one layer so saved profiles never
+// receive the defaults twice.
+func (a *App) applyLaunchDefaults(spec api.Launch) api.Launch {
 	// The contract always presents args/env as present collections; absent
 	// client values normalize to empty rather than null on every round trip.
 	if spec.Args == nil {
@@ -55,22 +91,13 @@ func (a *App) launch(w http.ResponseWriter, r *http.Request) {
 	if spec.Env == nil {
 		spec.Env = map[string]string{}
 	}
-	// Operator launch_defaults.args sit below explicit client args so a
-	// launch from the UI always wins over the shared default (issue #17).
 	if len(a.launchArgs) > 0 {
 		spec.Args = append(append([]string{}, a.launchArgs...), spec.Args...)
 	}
-	// prompt_cache.defaults.enabled makes caching the default for launches
-	// that do not state a preference.
 	if spec.PromptCache == nil && a.cacheEnabled {
 		spec.PromptCache = &api.PromptCache{Enabled: true}
 	}
-	run, err := a.launchResolved(spec)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	respond(w, 201, run.Run)
+	return spec
 }
 
 // launchResolved runs the full validated launch pipeline for an

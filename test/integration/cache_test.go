@@ -201,7 +201,7 @@ func TestPromptCacheSurvivesChildAndManagerRestart(t *testing.T) {
 	m.stop()
 
 	// OpenTambo restart over the same data directory.
-	m2 := startManagerWith(t, llama, dataDir)
+	m2 := startManagerWith(t, llama, dataDir, nil)
 	if profiles, _ := m2.get("/api/state", http.StatusOK)["profiles"].(map[string]any); len(profiles) == 0 {
 		t.Error("launch profiles did not survive the manager restart")
 	}

@@ -155,8 +155,13 @@ func serve(ctx context.Context, o options, eff *config.Effective, stdout io.Writ
 	// Configured autostart profiles launch through the normal lifecycle; a
 	// failing profile is reported per profile and never takes the manager
 	// down. Children run in their own process groups, so a slow or broken
-	// launch cannot delay the control plane either.
-	go app.AutostartConfigured()
+	// launch cannot delay the control plane either. Saved web-UI startup
+	// opt-ins replay after configuration profiles, in stable order, once
+	// durable state is loaded and stale run history has been demoted.
+	go func() {
+		app.AutostartConfigured()
+		app.AutostartSaved()
+	}()
 	if err = server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		app.Close()
 		return err

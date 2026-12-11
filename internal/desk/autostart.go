@@ -1,9 +1,10 @@
 package desk
 
-// Configured profile autostart (issue #17): operator YAML profiles marked
-// autostart: true launch through the exact same validated pipeline as HTTP
-// launches. Failures are reported per profile so one broken profile can
-// never keep the manager (or its sibling profiles) from starting.
+// Startup autostart (issue #17, web UI autostart plan): both sources of
+// startup opt-ins — operator YAML profiles and saved web-UI server profiles
+// — launch through the exact same validated pipeline as HTTP launches.
+// Failures are reported per profile so one broken profile can never keep
+// the manager (or its sibling profiles) from starting.
 
 import (
 	"log"
@@ -60,4 +61,34 @@ func profileLaunch(profile config.EffectiveProfile) api.Launch {
 		}
 	}
 	return spec
+}
+
+// AutostartSaved replays the durable web-UI startup opt-ins after
+// configuration autostart has run, in stable creation order. Each opted-in
+// profile gets exactly one launch attempt per manager start through the
+// shared validated pipeline — no crash-restart loop, and one failure never
+// blocks the remaining profiles or the panel. The saved preference survives
+// every failure mode, including a missing model file, a busy port or a
+// child that will not come up.
+func (a *App) AutostartSaved() {
+	a.mu.Lock()
+	candidates := a.serverProfilesView()
+	opted := make([]api.ServerProfile, 0, len(candidates))
+	for _, p := range candidates {
+		if p.Autostart {
+			opted = append(opted, p)
+		}
+	}
+	a.mu.Unlock()
+	for _, saved := range opted {
+		// Host defaults layer over the raw saved spec, exactly once per
+		// start: profiles store the operator's own settings, not merged ones.
+		spec := a.applyLaunchDefaults(saved.Launch)
+		run, err := a.launchResolved(spec)
+		if err != nil {
+			log.Printf("autostart: saved profile %s failed to launch: %v (the startup preference is kept)", saved.Name, err)
+			continue
+		}
+		log.Printf("autostart: saved profile %s launched as run %s on port %d", saved.Name, run.ID, run.Launch.Port)
+	}
 }

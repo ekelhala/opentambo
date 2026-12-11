@@ -132,6 +132,11 @@ type Accepted struct {
 	Accepted bool `json:"accepted"`
 }
 
+// AutostartPreference defines model for AutostartPreference.
+type AutostartPreference struct {
+	Enabled bool `json:"enabled"`
+}
+
 // CacheDefaults Server-side defaults applied to unset PromptCache limits
 type CacheDefaults struct {
 	MaxBytes       int64 `json:"max_bytes"`
@@ -292,7 +297,10 @@ type JobStatus string
 
 // Launch Configuration for one managed llama-server process
 type Launch struct {
-	Args      []string          `json:"args"`
+	Args []string `json:"args"`
+
+	// Autostart Startup preference to apply with this launch. true saves this launch as a server profile (creating one, or updating the profile named by profile_id); false together with profile_id clears that profile's startup preference while keeping the saved launch. Absent leaves server profiles untouched. The preference is a request intent: it is never part of a recorded run's launch.
+	Autostart *bool             `json:"autostart,omitempty"`
 	Context   int               `json:"context"`
 	Env       map[string]string `json:"env"`
 	GPULayers int               `json:"gpu_layers"`
@@ -305,6 +313,9 @@ type Launch struct {
 
 	// Port Loopback port (1024-65535)
 	Port int `json:"port"`
+
+	// ProfileID Server profile this launch explicitly targets; the request is rejected when it does not exist. Without it, autostart creates a new profile or updates the profile that already carries the same unique API model name.
+	ProfileID *string `json:"profile_id,omitempty"`
 
 	// PromptCache Launch-level prompt-cache configuration. Unset (or zero) optional limits select the server defaults reported by /api/cache.
 	PromptCache *PromptCache `json:"prompt_cache,omitempty"`
@@ -399,7 +410,10 @@ type Run struct {
 	Launch  Launch    `json:"launch"`
 	PID     int       `json:"pid"`
 	Started time.Time `json:"started"`
-	Status  RunStatus `json:"status"`
+
+	// Startup Result of the startup preference carried by the launch request; absent unless the request stated one. A run that started stays supervised even when the preference could not be saved.
+	Startup *StartupResult `json:"startup,omitempty"`
+	Status  RunStatus      `json:"status"`
 }
 
 // RunHealth One of three shapes: {status} for a run that is not running, {status, detail} when the child is unreachable, or {http_status, response} passing through the child's own health reply.
@@ -418,6 +432,28 @@ type RunHealthStatus string
 // RunStatus defines model for RunStatus.
 type RunStatus string
 
+// ServerProfile Durable server definition with its startup preference. The launch document is the saved specification; nothing runs until the profile is launched (manually or by autostart).
+type ServerProfile struct {
+	// Autostart True when the server starts automatically with OpenTambo
+	Autostart bool   `json:"autostart"`
+	ID        string `json:"id"`
+
+	// Launch Configuration for one managed llama-server process
+	Launch Launch `json:"launch"`
+
+	// Name Unique API model name this profile serves when launched
+	Name string `json:"name"`
+}
+
+// StartupResult Outcome of the startup preference a launch request carried. The run itself is unaffected either way: saved reports whether the durable server profile now matches the request, and error explains why it does not.
+type StartupResult struct {
+	Error string `json:"error,omitempty"`
+
+	// ProfileID Server profile the preference was applied to
+	ProfileID string `json:"profile_id,omitempty"`
+	Saved     bool   `json:"saved"`
+}
+
 // State defines model for State.
 type State struct {
 	Catalog []CatalogModel `json:"catalog"`
@@ -427,7 +463,10 @@ type State struct {
 	// Profiles Last-used launch configuration per model path
 	Profiles map[string]Launch `json:"profiles"`
 	Runs     []Run             `json:"runs"`
-	Settings StateSettings     `json:"settings"`
+
+	// ServerProfiles Saved server profiles in stable creation order; autostart marks the ones that launch when OpenTambo starts.
+	ServerProfiles []ServerProfile `json:"server_profiles"`
+	Settings       StateSettings   `json:"settings"`
 }
 
 // StateSettings defines model for StateSettings.
@@ -467,3 +506,6 @@ type AddDownloadsJSONRequestBody = DownloadRequest
 
 // LaunchRunJSONRequestBody defines body for LaunchRun for application/json ContentType.
 type LaunchRunJSONRequestBody = Launch
+
+// SetServerProfileAutostartJSONRequestBody defines body for SetServerProfileAutostart for application/json ContentType.
+type SetServerProfileAutostartJSONRequestBody = AutostartPreference

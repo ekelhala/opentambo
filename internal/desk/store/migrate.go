@@ -11,14 +11,14 @@ import (
 // newer than this binary is rejected outright rather than silently
 // downgraded.
 
-const currentSchemaVersion = 1
+const currentSchemaVersion = 2
 
 type migration struct {
 	version int
 	apply   func(tx *sql.Tx) error
 }
 
-var migrations = []migration{{version: 1, apply: applyV1}}
+var migrations = []migration{{version: 1, apply: applyV1}, {version: 2, apply: applyV2}}
 
 // Migrate brings the database schema up to currentSchemaVersion.
 func Migrate(db *sql.DB) error {
@@ -152,5 +152,27 @@ CREATE INDEX cache_snapshots_ns_idx ON cache_snapshots (ns_dir);
 
 func applyV1(tx *sql.Tx) error {
 	_, err := tx.Exec(schemaV1)
+	return err
+}
+
+const schemaV2 = `
+-- Saved server profiles (autostart plan): durable launch specs plus the
+-- startup preference chosen from the web UI. spec_json is the complete
+-- launch document; identity columns stay separate so uniqueness is
+-- enforced by SQLite and listings never parse payloads. A profile is
+-- independent of any run: deleting it never stops a process.
+CREATE TABLE server_profiles (
+	id        TEXT PRIMARY KEY,
+	api_name  TEXT NOT NULL UNIQUE,
+	model     TEXT NOT NULL,
+	spec_json TEXT NOT NULL,
+	autostart INTEGER NOT NULL DEFAULT 0,
+	created   TEXT NOT NULL,
+	updated   TEXT NOT NULL
+);
+`
+
+func applyV2(tx *sql.Tx) error {
+	_, err := tx.Exec(schemaV2)
 	return err
 }

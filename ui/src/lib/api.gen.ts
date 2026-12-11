@@ -227,6 +227,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/server-profiles/{id}/autostart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn a saved server profile's autostart preference on or off
+         * @description Changes only the durable preference; no process is started, stopped or relaunched. Works for profiles whose model file is unavailable.
+         */
+        post: operations["setServerProfileAutostart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cache/prune": {
         parameters: {
             query?: never;
@@ -481,6 +503,10 @@ export interface components {
                 [key: string]: string;
             };
             prompt_cache?: components["schemas"]["PromptCache"];
+            /** @description Startup preference to apply with this launch. true saves this launch as a server profile (creating one, or updating the profile named by profile_id); false together with profile_id clears that profile's startup preference while keeping the saved launch. Absent leaves server profiles untouched. The preference is a request intent: it is never part of a recorded run's launch. */
+            autostart?: boolean | null;
+            /** @description Server profile this launch explicitly targets; the request is rejected when it does not exist. Without it, autostart creates a new profile or updates the profile that already carries the same unique API model name. */
+            profile_id?: string | null;
         };
         /** @enum {string} */
         RunStatus: "running" | "stopping" | "stopped" | "failed";
@@ -497,6 +523,8 @@ export interface components {
             error?: string;
             /** @description Prompt-cache summary; absent unless the run was launched with the cache configured */
             cache?: components["schemas"]["CacheSummary"] | null;
+            /** @description Result of the startup preference carried by the launch request; absent unless the request stated one. A run that started stays supervised even when the preference could not be saved. */
+            startup?: components["schemas"]["StartupResult"] | null;
         };
         /**
          * @description Managed run status, or unreachable when the child /health probe failed
@@ -548,6 +576,25 @@ export interface components {
         PruneResult: {
             removed: number;
         };
+        /** @description Outcome of the startup preference a launch request carried. The run itself is unaffected either way: saved reports whether the durable server profile now matches the request, and error explains why it does not. */
+        StartupResult: {
+            saved: boolean;
+            error?: string;
+            /** @description Server profile the preference was applied to */
+            profile_id?: string;
+        };
+        /** @description Durable server definition with its startup preference. The launch document is the saved specification; nothing runs until the profile is launched (manually or by autostart). */
+        ServerProfile: {
+            id: string;
+            /** @description Unique API model name this profile serves when launched */
+            name: string;
+            /** @description True when the server starts automatically with OpenTambo */
+            autostart: boolean;
+            launch: components["schemas"]["Launch"];
+        };
+        AutostartPreference: {
+            enabled: boolean;
+        };
         StateSettings: {
             /** @description Models directory served by this manager */
             models: string;
@@ -566,6 +613,8 @@ export interface components {
             profiles: {
                 [key: string]: components["schemas"]["Launch"];
             };
+            /** @description Saved server profiles in stable creation order; autostart marks the ones that launch when OpenTambo starts. */
+            server_profiles: components["schemas"]["ServerProfile"][];
         };
         /** @description Provide repo plus files (optionally revision), or urls. Mixing both is rejected. */
         DownloadRequest: {
@@ -891,6 +940,33 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+        };
+    };
+    setServerProfileAutostart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutostartPreference"];
+            };
+        };
+        responses: {
+            /** @description Updated profile */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerProfile"];
+                };
+            };
+            default: components["responses"]["Error"];
         };
     };
     pruneCache: {

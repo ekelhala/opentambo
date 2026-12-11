@@ -58,6 +58,11 @@ profiles; explicit flags win over the file. Validate any edit with
 `opentambo config check`. [Deployment](docs/deployment.md) documents the
 full schema, precedence and profile inheritance.
 
+Tick **Start when OpenTambo starts** when launching a server and OpenTambo
+relaunches it after its own restarts — including host reboots — under the
+same API model name and port; manage the preference under _Saved servers_
+on the Servers page.
+
 > **No authentication, by design.** The panel can delete models and execute
 > your configured runtime with custom arguments and environment variables.
 > Keep the listener on loopback and put it behind your own access policy
