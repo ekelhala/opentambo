@@ -51,6 +51,7 @@ type App struct {
 	jobs                 map[string]*Job
 	runs                 map[string]*Run
 	profiles             map[string]Launch
+	serverProfiles       map[string]*serverProfile
 	cacheStores          map[string]*cacheStore
 	slots                chan struct{}
 	ctx                  context.Context
@@ -133,7 +134,7 @@ func NewWithConfig(models, binary, data string, parallel int, cfg *config.Effect
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{models: models, binary: binary, data: data, jobs: map[string]*Job{}, runs: map[string]*Run{}, profiles: map[string]Launch{}, cacheStores: map[string]*cacheStore{}, slots: make(chan struct{}, parallel), ctx: ctx, cancel: cancel, client: &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 30 * time.Second}}}
+	a := &App{models: models, binary: binary, data: data, jobs: map[string]*Job{}, runs: map[string]*Run{}, profiles: map[string]Launch{}, serverProfiles: map[string]*serverProfile{}, cacheStores: map[string]*cacheStore{}, slots: make(chan struct{}, parallel), ctx: ctx, cancel: cancel, client: &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 30 * time.Second}}}
 	a.cacheDef = cacheDef
 	a.runtimeEnv = runtimeEnv
 	a.launchEnv = launchEnv
@@ -223,6 +224,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/runs/{id}/stop", a.stopRun)
 	mux.HandleFunc("GET /api/runs/{id}/logs", a.logs)
 	mux.HandleFunc("GET /api/runs/{id}/health", a.health)
+	mux.HandleFunc("POST /api/server-profiles/{id}/autostart", a.setServerProfileAutostart)
 	mux.HandleFunc("GET /api/cache", a.cacheSummary)
 	mux.HandleFunc("DELETE /api/cache/{id}", a.cacheDelete)
 	mux.HandleFunc("POST /api/cache/prune", a.cachePrune)
@@ -405,11 +407,12 @@ func (a *App) state(w http.ResponseWriter, r *http.Request) {
 			ParallelDownloads:   cap(a.slots),
 			PromptCacheDefaults: a.promptCacheDefaults(),
 		},
-		Models:   models,
-		Catalog:  catalogFrom(models),
-		Jobs:     apiJobs(jobs),
-		Runs:     runs,
-		Profiles: a.profiles,
+		Models:         models,
+		Catalog:        catalogFrom(models),
+		Jobs:           apiJobs(jobs),
+		Runs:           runs,
+		Profiles:       a.profiles,
+		ServerProfiles: a.serverProfilesView(),
 	})
 }
 

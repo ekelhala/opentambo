@@ -131,7 +131,7 @@ func (a *App) loadDurable() error {
 		}
 		a.profiles[p.Name] = spec
 	}
-	return nil
+	return a.loadServerProfiles()
 }
 
 // importLegacyState imports a pre-SQLite state.json exactly once. The

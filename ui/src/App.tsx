@@ -45,6 +45,7 @@ const EMPTY_STATE: State = {
   jobs: [],
   runs: [],
   profiles: {},
+  server_profiles: [],
 }
 
 const HISTORY_LENGTH = 120
@@ -151,7 +152,21 @@ export default function App() {
           {state ? (
             <>
               {route.view === 'dashboard' && <DashboardView state={data} history={history} />}
-              {route.view === 'servers' && <ServersView runs={data.runs} />}
+              {route.view === 'servers' && (
+                <ServersView
+                  runs={data.runs}
+                  serverProfiles={data.server_profiles}
+                  onLaunchProfile={(profile) => setDraft({ startupProfileId: profile.id })}
+                  onToggleAutostart={(profile, enabled) =>
+                    call(
+                      `server-profiles/${encodeURIComponent(profile.id)}/autostart`,
+                      'POST',
+                      { enabled },
+                      enabled ? `${profile.name} will start with OpenTambo` : `${profile.name} autostart off`,
+                    )
+                  }
+                />
+              )}
               {route.view === 'server' && (
                 <ServerDetail
                   key={route.id}

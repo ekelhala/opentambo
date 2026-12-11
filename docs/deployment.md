@@ -129,6 +129,36 @@ keeps the built-in defaults. Values layer bottom-up: built-in defaults,
 then the YAML file, then `OPENTAMBO_LISTEN`, then explicit command-line
 flags.
 
+### Autostart: YAML profiles and web-saved servers
+
+Two kinds of startup opt-in launch through the same validated pipeline
+when the manager starts, each getting exactly one attempt so a broken
+server never blocks the others or the panel (a recorded PID is never
+adopted — the child is always freshly spawned):
+
+- **YAML profiles** with `autostart: true` (above) — operator-declared and
+  version-controlled.
+- **Web-saved server profiles** opted in with **Start when OpenTambo
+  starts** in the launch dialog — stored in the `server_profiles` table with
+  a stable id and a unique API model name, replayed after the YAML profiles
+  in stable creation order.
+
+A saved profile records the launch settings at opt-in time and keeps its
+preference across restarts even when its launch fails (a missing model, a
+busy port, a child that will not come up); the failure is logged per profile
+and the saved setting is retained. **Stop** ends the current run without
+clearing the preference, and the Servers toggle changes the preference on its
+own without stopping or relaunching the child. Host-wide `launch_defaults`
+are applied once per launch, so replayed servers never accumulate default
+arguments twice.
+
+When both plans are present (before the system-only YAML cutover), the YAML
+profile launches first and a web-saved profile that collides with a YAML
+alias or port keeps its preference and simply does not launch until the
+conflict is resolved. The one-time profile migration and removal of YAML
+`profiles:` is introduced by the web-managed server profiles cutover; until
+then YAML remains authoritative for its own profiles.
+
 ### Uninstall
 
 ```sh

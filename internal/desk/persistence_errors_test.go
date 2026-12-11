@@ -88,6 +88,18 @@ func TestStartupFailsOnUndecodableRows(t *testing.T) {
 			breakSQL: []string{`DROP TABLE runs`},
 			wantErr:  "demote stale run records",
 		},
+		{
+			name: "server profile document",
+			breakSQL: []string{`INSERT INTO server_profiles (id, api_name, model, spec_json, autostart, created, updated)
+				VALUES ('sp', 'sp', 'm.gguf', 'oops', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`},
+			wantErr: "read server profile sp",
+		},
+		{
+			name: "server profile timestamp",
+			breakSQL: []string{`INSERT INTO server_profiles (id, api_name, model, spec_json, autostart, created, updated)
+				VALUES ('st', 'st', 'm.gguf', '{}', 0, 'garbage', '2026-01-01T00:00:00Z')`},
+			wantErr: "read server profiles",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

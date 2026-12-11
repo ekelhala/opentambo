@@ -252,6 +252,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /api/server-profiles/{id}/autostart:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: setServerProfileAutostart
+      summary: Turn a saved server profile's autostart preference on or off
+      description: >-
+        Changes only the durable preference; no process is started, stopped
+        or relaunched. Works for profiles whose model file is unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutostartPreference'
+      responses:
+        '200':
+          description: Updated profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerProfile'
+        default:
+          $ref: '#/components/responses/Error'
   /api/cache/prune:
     post:
       operationId: pruneCache
@@ -683,6 +711,26 @@ components:
           nullable: true
           x-go-type-skip-optional-pointer: false
           $ref: '#/components/schemas/PromptCache'
+        autostart:
+          type: boolean
+          nullable: true
+          x-go-type-skip-optional-pointer: false
+          description: >-
+            Startup preference to apply with this launch. true saves this
+            launch as a server profile (creating one, or updating the profile
+            named by profile_id); false together with profile_id clears that
+            profile's startup preference while keeping the saved launch.
+            Absent leaves server profiles untouched. The preference is a
+            request intent: it is never part of a recorded run's launch.
+        profile_id:
+          type: string
+          nullable: true
+          x-go-type-skip-optional-pointer: false
+          description: >-
+            Server profile this launch explicitly targets; the request is
+            rejected when it does not exist. Without it, autostart creates a
+            new profile or updates the profile that already carries the same
+            unique API model name.
     RunStatus:
       type: string
       enum: [running, stopping, stopped, failed]
@@ -718,6 +766,15 @@ components:
           description: Prompt-cache summary; absent unless the run was launched with the cache configured
           allOf:
             - $ref: '#/components/schemas/CacheSummary'
+        startup:
+          nullable: true
+          x-go-type-skip-optional-pointer: false
+          description: >-
+            Result of the startup preference carried by the launch request;
+            absent unless the request stated one. A run that started stays
+            supervised even when the preference could not be saved.
+          allOf:
+            - $ref: '#/components/schemas/StartupResult'
     RunHealthStatus:
       type: string
       description: Managed run status, or unreachable when the child /health probe failed
@@ -811,6 +868,46 @@ components:
       properties:
         removed:
           type: integer
+    StartupResult:
+      type: object
+      description: >-
+        Outcome of the startup preference a launch request carried. The run
+        itself is unaffected either way: saved reports whether the durable
+        server profile now matches the request, and error explains why it
+        does not.
+      required: [saved]
+      properties:
+        saved:
+          type: boolean
+        error:
+          type: string
+        profile_id:
+          type: string
+          description: Server profile the preference was applied to
+    ServerProfile:
+      type: object
+      description: >-
+        Durable server definition with its startup preference. The launch
+        document is the saved specification; nothing runs until the profile
+        is launched (manually or by autostart).
+      required: [id, name, autostart, launch]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          description: Unique API model name this profile serves when launched
+        autostart:
+          type: boolean
+          description: True when the server starts automatically with OpenTambo
+        launch:
+          $ref: '#/components/schemas/Launch'
+    AutostartPreference:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
     StateSettings:
       type: object
       required: [models, binary, parallel_downloads, prompt_cache_defaults]
@@ -827,7 +924,7 @@ components:
           $ref: '#/components/schemas/PromptCacheDefaults'
     State:
       type: object
-      required: [settings, models, catalog, jobs, runs, profiles]
+      required: [settings, models, catalog, jobs, runs, profiles, server_profiles]
       properties:
         settings:
           $ref: '#/components/schemas/StateSettings'
@@ -852,6 +949,13 @@ components:
           description: Last-used launch configuration per model path
           additionalProperties:
             $ref: '#/components/schemas/Launch'
+        server_profiles:
+          type: array
+          description: >-
+            Saved server profiles in stable creation order; autostart marks
+            the ones that launch when OpenTambo starts.
+          items:
+            $ref: '#/components/schemas/ServerProfile'
     DownloadRequest:
       type: object
       description: >-

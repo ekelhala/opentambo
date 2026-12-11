@@ -62,6 +62,16 @@ Environment overrides use `NAME=value`, one per line — for example
 are set by the manager, so use arguments instead of `LLAMA_ARG_*` variables.
 Managed inference processes bind to `127.0.0.1`.
 
+Tick **Start when OpenTambo starts** in the launch dialog to keep this server
+definition and relaunch it automatically whenever the manager starts,
+including after a host reboot. Opted-in servers reappear under the same API
+model name and port with one launch attempt per start; failures are reported
+per server and never block the panel. **Stop** only ends the current run —
+the saved setting stays. Review and manage everything under _Saved servers_
+on the Servers page: the autostart badge toggles there without stopping or
+relaunching anything, and it stays editable even when a model file is
+temporarily missing.
+
 ## State
 
 Files are the model inventory. Durable state — download jobs with resume

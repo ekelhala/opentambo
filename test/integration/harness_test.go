@@ -446,13 +446,14 @@ type manager struct {
 // waits for /healthz, failing (not skipping) if it never becomes healthy.
 func startManager(t *testing.T, llamaBinary string) *manager {
 	t.Helper()
-	return startManagerWith(t, llamaBinary, "")
+	return startManagerWith(t, llamaBinary, "", nil)
 }
 
 // startManagerWith restarts a manager over an existing data directory when
 // dataDir is set, which is how the suite proves state and prompt-cache
-// survival across an OpenTambo restart.
-func startManagerWith(t *testing.T, llamaBinary, dataDir string) *manager {
+// survival across an OpenTambo restart. extraArgs carry additional operator
+// flags (for example --config for YAML coexistence scenarios).
+func startManagerWith(t *testing.T, llamaBinary, dataDir string, extraArgs []string) *manager {
 	t.Helper()
 	port, err := freePort()
 	if err != nil {
@@ -471,11 +472,14 @@ func startManagerWith(t *testing.T, llamaBinary, dataDir string) *manager {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(sharedBinary,
+	args := []string{
 		"-listen", fmt.Sprintf("127.0.0.1:%d", port),
 		"-models", sharedModels,
 		"-llama-server", llamaBinary,
-		"-data", dataDir)
+		"-data", dataDir,
+	}
+	args = append(args, extraArgs...)
+	cmd := exec.Command(sharedBinary, args...)
 	cmd.Env = append(os.Environ(), "GOCOVERDIR="+cover)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile

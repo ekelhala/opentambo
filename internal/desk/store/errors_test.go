@@ -345,3 +345,70 @@ func TestMigrateFailedApplyRollsBack(t *testing.T) {
 		t.Fatalf("user_version after retry = %d (err %v), want %d", version, err, currentSchemaVersion)
 	}
 }
+
+func TestClosedStorePropagatesServerProfileErrors(t *testing.T) {
+	db := closedStoreDB(t)
+	when := time.Now().UTC()
+	cases := []struct {
+		name string
+		call func() error
+	}{
+		{"SaveServerProfile", func() error {
+			return SaveServerProfile(db, ServerProfile{ID: "p", APIName: "p", Created: when, Updated: when})
+		}},
+		{"ServerProfiles", func() error { _, err := ServerProfiles(db); return err }},
+		{"ServerProfileByID", func() error { _, _, err := ServerProfileByID(db, "p"); return err }},
+		{"SetServerProfileAutostart", func() error { _, err := SetServerProfileAutostart(db, "p", true, when); return err }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if err := c.call(); err == nil {
+				t.Fatalf("%s on a closed database returned no error", c.name)
+			}
+		})
+	}
+}
+
+// insertRawProfileRow writes a server_profiles row through plain SQL so a
+// test can plant values the typed API would never produce.
+func insertRawProfileRow(t *testing.T, db *sql.DB, id, autostart, created, updated string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO server_profiles
+		(id, api_name, model, spec_json, autostart, created, updated)
+		VALUES (?, ?, 'm.gguf', '{}', ?, ?, ?)`, id, id, autostart, created, updated); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCorruptedServerProfileRowsFailReads(t *testing.T) {
+	t.Run("non-numeric autostart", func(t *testing.T) {
+		_, db := openTestStore(t)
+		insertRawProfileRow(t, db, "r", "nope", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
+		if _, err := ServerProfiles(db); err == nil {
+			t.Fatal("ServerProfiles scanned a non-numeric autostart")
+		}
+		if _, _, err := ServerProfileByID(db, "r"); err == nil {
+			t.Fatal("ServerProfileByID scanned a non-numeric autostart")
+		}
+	})
+	t.Run("corrupt created", func(t *testing.T) {
+		_, db := openTestStore(t)
+		insertRawProfileRow(t, db, "r", "0", "garbage", "2026-01-01T00:00:00Z")
+		if _, err := ServerProfiles(db); err == nil || !strings.Contains(err.Error(), "garbage") {
+			t.Fatalf("ServerProfiles with corrupt created = %v", err)
+		}
+		if _, _, err := ServerProfileByID(db, "r"); err == nil || !strings.Contains(err.Error(), "created") {
+			t.Fatalf("ServerProfileByID with corrupt created = %v", err)
+		}
+	})
+	t.Run("corrupt updated", func(t *testing.T) {
+		_, db := openTestStore(t)
+		insertRawProfileRow(t, db, "r", "0", "2026-01-01T00:00:00Z", "garbage")
+		if _, err := ServerProfiles(db); err == nil {
+			t.Fatal("ServerProfiles with corrupt updated returned no error")
+		}
+		if _, _, err := ServerProfileByID(db, "r"); err == nil || !strings.Contains(err.Error(), "updated") {
+			t.Fatalf("ServerProfileByID with corrupt updated = %v", err)
+		}
+	})
+}

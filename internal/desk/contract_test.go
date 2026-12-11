@@ -74,7 +74,7 @@ func TestContractCoversOwnedRoutesOnly(t *testing.T) {
 	for _, p := range doc.Paths.InMatchingOrder() {
 		seen[p] = true
 	}
-	for _, want := range []string{"/api/state", "/api/downloads", "/api/downloads/{id}/cancel", "/api/downloads/{id}/resume", "/api/repository", "/api/runs", "/api/runs/{id}/stop", "/api/runs/{id}/logs", "/api/runs/{id}/health", "/api/cache", "/api/cache/prune", "/api/cache/{id}", "/api/models", "/health", "/healthz"} {
+	for _, want := range []string{"/api/state", "/api/downloads", "/api/downloads/{id}/cancel", "/api/downloads/{id}/resume", "/api/repository", "/api/runs", "/api/runs/{id}/stop", "/api/runs/{id}/logs", "/api/runs/{id}/health", "/api/server-profiles/{id}/autostart", "/api/cache", "/api/cache/prune", "/api/cache/{id}", "/api/models", "/health", "/healthz"} {
 		if !seen[want] {
 			t.Fatalf("contract missing owned route %q", want)
 		}
@@ -206,6 +206,51 @@ func TestRunLifecycleConformsAndLaunchRoundTrips(t *testing.T) {
 	}
 	stateRec = request(t, a, "GET", "/api/state", "")
 	validateResponse(t, doc, "/api/state", "GET", stateRec.Code, stateRec.Body.Bytes())
+}
+
+// TestStartupPreferenceRoundTripsThroughTheContract validates the web UI
+// autostart surface end-to-end against the schema: the opt-in launch, the
+// startup result on the run, the state projection, and the toggle replies.
+func TestStartupPreferenceRoundTripsThroughTheContract(t *testing.T) {
+	doc := loadContract(t)
+	a := testApp(t, fakeChildBinary(t))
+	writeShelfModel(t, a, "contract.gguf")
+	rec := request(t, a, "POST", "/api/runs", launchBody(t, map[string]any{
+		"name": "contract", "model": "contract.gguf", "port": 18320,
+		"context": 8192, "gpu_layers": 0, "args": []string{}, "env": map[string]string{},
+		"autostart": true,
+	}))
+	if rec.Code != 201 {
+		t.Fatalf("launch: %d %s", rec.Code, rec.Body.String())
+	}
+	validateResponse(t, doc, "/api/runs", "POST", rec.Code, rec.Body.Bytes())
+	var run api.Run
+	if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Startup == nil || !run.Startup.Saved {
+		t.Fatalf("startup result missing from the launch response: %+v", run.Startup)
+	}
+	t.Cleanup(func() { request(t, a, "POST", "/api/runs/"+run.ID+"/stop", "{}") })
+
+	stateRec := request(t, a, "GET", "/api/state", "")
+	validateResponse(t, doc, "/api/state", "GET", stateRec.Code, stateRec.Body.Bytes())
+	var state api.State
+	if err := json.Unmarshal(stateRec.Body.Bytes(), &state); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.ServerProfiles) != 1 || !state.ServerProfiles[0].Autostart {
+		t.Fatalf("state.server_profiles = %+v", state.ServerProfiles)
+	}
+
+	toggleRec := request(t, a, "POST", "/api/server-profiles/"+run.Startup.ProfileID+"/autostart", `{"enabled":false}`)
+	validateResponse(t, doc, "/api/server-profiles/{id}/autostart", "POST", toggleRec.Code, toggleRec.Body.Bytes())
+	// Unknown profiles and malformed bodies answer with the contract's
+	// default Error shape.
+	missingRec := request(t, a, "POST", "/api/server-profiles/missing/autostart", `{"enabled":true}`)
+	validateResponse(t, doc, "/api/server-profiles/{id}/autostart", "POST", missingRec.Code, missingRec.Body.Bytes())
+	badRec := request(t, a, "POST", "/api/server-profiles/"+run.Startup.ProfileID+"/autostart", `{}`)
+	validateResponse(t, doc, "/api/server-profiles/{id}/autostart", "POST", badRec.Code, badRec.Body.Bytes())
 }
 
 // TestGeneratedCacheStatusMatchesContract pins issue #13's drift class in Go:

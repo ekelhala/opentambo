@@ -3,13 +3,34 @@ import { PlayIcon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { api, type Launch, type State } from '@/lib/api'
+import { api, type Launch, type Run, type ServerProfile, type State } from '@/lib/api'
 import { bytes, modelStem, shellQuote } from '@/lib/format'
 import { toast } from 'sonner'
 
 export interface LaunchDraft {
   model?: string
   launch?: Launch
+  /** Explicitly selected saved server profile: prefill and startup state come from it. */
+  startupProfileId?: string
+}
+
+/** The explicitly selected saved server profile for a dialog draft, if any.
+ *  Last-used settings and historical launches never inherit a startup
+ *  profile: only a direct selection pre-fills and pre-checks autostart. */
+export function startupProfileFor(state: State, draft: LaunchDraft): ServerProfile | undefined {
+  if (!draft.startupProfileId) return undefined
+  return state.server_profiles.find((profile) => profile.id === draft.startupProfileId)
+}
+
+/** The startup intent sent with a launch. Absent unless a profile is
+ *  targeted or the operator opted in, so ad hoc launches leave saved
+ *  profiles exactly as they were. */
+export function startupIntentFields(
+  startupProfile: ServerProfile | undefined,
+  autostart: boolean,
+): Pick<Launch, 'profile_id' | 'autostart'> {
+  if (!startupProfile && !autostart) return {}
+  return { ...(startupProfile ? { profile_id: startupProfile.id } : {}), autostart }
 }
 
 interface ModelOption {
@@ -47,7 +68,10 @@ export function LaunchDialog({
   onClose: () => void
   onLaunched: () => void
 }) {
-  const profile = (draft.model && state.profiles[draft.model]) || draft.launch
+  const startupProfile = startupProfileFor(state, draft)
+  // An explicitly selected startup profile wins; last-used settings and
+  // historical launches never inherit another profile's startup preference.
+  const profile = startupProfile?.launch ?? ((draft.model && state.profiles[draft.model]) || draft.launch)
   const options = modelOptions(state)
   const [model, setModel] = useState(draft.model || draft.launch?.model || '')
   const selected = options.find((option) => option.primary === model)
@@ -62,6 +86,7 @@ export function LaunchDialog({
       .join('\n'),
   )
   const [promptCache, setPromptCache] = useState(Boolean(profile?.prompt_cache?.enabled))
+  const [autostart, setAutostart] = useState(Boolean(startupProfile?.autostart))
   const [busy, setBusy] = useState(false)
   // Advanced cache settings have no editing controls here; carrying the saved
   // profile's values through keeps "Run again" from silently resetting them.
@@ -105,7 +130,7 @@ export function LaunchDialog({
     }
     setBusy(true)
     try {
-      await api<Launch>('runs', 'POST', {
+      const run = await api<Run>('runs', 'POST', {
         name: specName,
         model,
         context: Number(context),
@@ -114,8 +139,15 @@ export function LaunchDialog({
         args: specArgs,
         env: envMap,
         prompt_cache: { ...savedCache, enabled: promptCache },
+        ...startupIntentFields(startupProfile, autostart),
       } satisfies Launch)
-      toast.success(`${specName} launched`)
+      if (run.startup && !run.startup.saved) {
+        toast.warning(`${specName} launched, but autostart was not saved: ${run.startup.error || 'unknown reason'}`)
+      } else if (autostart) {
+        toast.success(`${specName} launched — it will start again with OpenTambo`)
+      } else {
+        toast.success(`${specName} launched`)
+      }
       onLaunched()
       onClose()
     } catch (error) {
@@ -247,6 +279,21 @@ export function LaunchDialog({
                 Save and restore KV state on disk so conversations pick up where they left off, even across app switches
                 and server restarts. Requests to this server run one at a time, and{' '}
                 <span className="mono">--slot-save-path</span> is handled automatically.
+              </p>
+            </span>
+          </label>
+          <label className="flex items-start gap-2.5 rounded-md border border-[var(--t-border)] p-3 text-xs">
+            <input
+              type="checkbox"
+              checked={autostart}
+              onChange={(e) => setAutostart(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              <span className="f-label">Start when OpenTambo starts</span>
+              <p className="mt-0.5 text-[var(--t-text-2)]">
+                Launches this server again every time OpenTambo starts, including after a host reboot — one attempt per
+                start. Stopping the server keeps this preference; turn it off in Servers.
               </p>
             </span>
           </label>
