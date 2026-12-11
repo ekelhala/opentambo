@@ -213,11 +213,15 @@ func launchProfileID(t *testing.T, a *App, name, model string, port int) string 
 	if rec.Code != 201 {
 		t.Fatalf("opt-in launch %s = %d %s", name, rec.Code, rec.Body.String())
 	}
-	defer stopRun(t, a, decodeRunID(t, rec.Body.String()))
 	profile, ok := findProfile(t, getState(t, a), name)
 	if !ok {
 		t.Fatalf("opt-in launch saved no profile for %s", name)
 	}
+	// Stop the child and wait until the run settles: a run still marked
+	// "stopping" keeps claiming the model name against later launches.
+	id := decodeRunID(t, rec.Body.String())
+	request(t, a, "POST", "/api/runs/"+id+"/stop", "{}")
+	waitRunStopped(t, a, id)
 	return profile.ID
 }
 
