@@ -53,17 +53,16 @@ func serverProfileFromRow(row store.ServerProfile) (*serverProfile, error) {
 	return &serverProfile{id: row.ID, apiName: row.APIName, created: row.Created, updated: row.Updated, autostart: row.Autostart, launch: launch}, nil
 }
 
-func (p *serverProfile) row() (store.ServerProfile, error) {
+func (p *serverProfile) row() store.ServerProfile {
 	profile := p.wire()
-	encoded, err := json.Marshal(profile.Launch)
-	if err != nil {
-		return store.ServerProfile{}, err
-	}
+	// A Launch document is strings, numbers and a string map: encoding it
+	// cannot fail, so the marshal error is structurally ignored.
+	encoded, _ := json.Marshal(profile.Launch)
 	return store.ServerProfile{
 		ID: p.id, APIName: p.apiName, Model: profile.Launch.Model,
 		SpecJSON: string(encoded), Autostart: p.autostart,
 		Created: p.created, Updated: p.updated,
-	}, nil
+	}
 }
 
 // loadServerProfiles repopulates the saved-profile working set at startup.
@@ -188,7 +187,7 @@ func (a *App) applyLaunchIntent(intent *launchIntent, spec api.Launch) *api.Star
 		return &api.StartupResult{Saved: true, ProfileID: target.id}
 	}
 
-	if other := a.profileByName(name); other != nil && other.id != targetID(target) {
+	if other := a.profileByName(name); other != nil && other != target {
 		return &api.StartupResult{Saved: false, Error: fmt.Sprintf("server profile %s already uses the model name %s", other.id, name)}
 	}
 	now := time.Now().UTC()
@@ -202,11 +201,7 @@ func (a *App) applyLaunchIntent(intent *launchIntent, spec api.Launch) *api.Star
 	target.updated = now
 	target.launch = spec
 	target.launch.Name = name // the saved document always carries the resolved API model name
-	row, err := target.row()
-	if err == nil {
-		err = store.SaveServerProfile(a.db, row)
-	}
-	if err != nil {
+	if err := store.SaveServerProfile(a.db, target.row()); err != nil {
 		*target = previous // keep the last durable state in the working set
 		if errors.Is(err, store.ErrProfileNameConflict) {
 			return &api.StartupResult{Saved: false, Error: err.Error()}
@@ -217,13 +212,6 @@ func (a *App) applyLaunchIntent(intent *launchIntent, spec api.Launch) *api.Star
 		a.serverProfiles[target.id] = target
 	}
 	return &api.StartupResult{Saved: true, ProfileID: target.id}
-}
-
-func targetID(p *serverProfile) string {
-	if p == nil {
-		return ""
-	}
-	return p.id
 }
 
 func startupSaveMessage(err error) string {
