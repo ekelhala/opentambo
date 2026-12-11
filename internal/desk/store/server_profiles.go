@@ -167,10 +167,9 @@ func DeleteServerProfile(db *sql.DB, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
+	// The statement already succeeded on this connection; the affected-row
+	// count of a DELETE is always reported by the driver.
+	n, _ := res.RowsAffected()
 	return n == 1, nil
 }
 
@@ -286,11 +285,10 @@ func writeImportMarker(tx *sql.Tx, imported map[string]bool) error {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	encoded, err := json.Marshal(names)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?)
+	// Encoding a []string cannot fail, so the marshal error is
+	// structurally ignored.
+	encoded, _ := json.Marshal(names)
+	_, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?)
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, ProfilesImportMarkerKey, string(encoded))
 	return err
 }

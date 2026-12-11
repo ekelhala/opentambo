@@ -143,7 +143,7 @@ func selectedNames(profiles map[string]legacyProfile, only string) ([]string, er
 // environment keeps only the keys the profile itself declared. The
 // conversion mirrors the legacy launch pipeline so behavior is preserved,
 // including explicit zeros and the full prompt-cache policy.
-func migratedRow(p legacyProfile, now time.Time) (store.ServerProfile, error) {
+func migratedRow(p legacyProfile, now time.Time) store.ServerProfile {
 	ep := p.effective
 	spec := api.Launch{
 		Name: ep.Name, Model: ep.Model, Port: ep.Port,
@@ -160,15 +160,14 @@ func migratedRow(p legacyProfile, now time.Time) (store.ServerProfile, error) {
 			MinReuseTokens: int(ep.Cache.MinReuseTokens),
 		}
 	}
-	encoded, err := json.Marshal(spec)
-	if err != nil {
-		return store.ServerProfile{}, err
-	}
+	// A Launch document is strings, numbers and a string map: encoding it
+	// cannot fail, so the marshal error is structurally ignored.
+	encoded, _ := json.Marshal(spec)
 	return store.ServerProfile{
 		ID: newProfileID(), APIName: ep.Name, Model: ep.Model,
 		SpecJSON: string(encoded), Autostart: ep.Autostart, Mode: store.ModeAbsolute,
 		Created: now, Updated: now,
-	}, nil
+	}
 }
 
 func copyEnvValues(src map[string]string) map[string]string {
@@ -181,9 +180,9 @@ func copyEnvValues(src map[string]string) map[string]string {
 
 func newProfileID() string {
 	b := make([]byte, 12)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
+	// Since Go 1.24 crypto/rand.Read never returns an error: a failing
+	// platform source panics internally before this call could observe one.
+	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
@@ -223,10 +222,7 @@ func importLegacyProfiles(stdout io.Writer, target string, profiles map[string]l
 	rows := make([]store.ServerProfile, 0, len(names))
 	byName := map[string]store.ServerProfile{}
 	for _, name := range names {
-		row, err := migratedRow(profiles[name], now)
-		if err != nil {
-			return err
-		}
+		row := migratedRow(profiles[name], now)
 		rows = append(rows, row)
 		byName[name] = row
 	}

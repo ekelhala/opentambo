@@ -345,3 +345,120 @@ func TestMigrateProfilesDispatchedAsSubcommand(t *testing.T) {
 		t.Fatalf("migrate-profiles dispatch: handled=%v err=%v", handled, err)
 	}
 }
+
+func TestMigrateProfilesReportsUnusableInputs(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unknown flag", []string{"--nonsense"}, "flag provided but not defined"},
+		{"missing file", []string{"--config", filepath.Join(t.TempDir(), "absent.yaml")}, "configuration file"},
+		{"broken yaml", []string{"--config", stageConfig(t, "runtime:\n  executable: [\n")}, ""},
+		{"unresolvable configuration", []string{"--config", stageConfig(t,
+			yamlWith("127.0.0.1:8123", t.TempDir())+"prompt_cache:\n  max_total_size: '5 bananas'\n")}, "5 bananas"},
+	}
+	for _, c := range cases {
+		err := runMigrateProfiles(c.args, &bytes.Buffer{})
+		if err == nil || (c.want != "" && !strings.Contains(err.Error(), c.want)) {
+			t.Fatalf("%s: err = %v", c.name, err)
+		}
+	}
+}
+
+func TestMigrateProfilesPreviewReflectsRerunsAndConflicts(t *testing.T) {
+	path, dataDir := stageLegacyConfig(t)
+	// The first import handles only "chat"; the panel then claims "plain"
+	// for a different saved server.
+	if err := runMigrateProfiles([]string{"--config", path, "--import", "--only", "chat"}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(filepath.Join(dataDir, "opentambo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := store.SaveServerProfile(db, store.ServerProfile{
+		ID: "panel1", APIName: "plain", Model: "panel.gguf",
+		SpecJSON: `{"name":"plain","model":"panel.gguf","context":2048,"gpu_layers":0,"port":9001,"args":[],"env":{}}`,
+		Mode:     store.ModeInherit,
+		Created:  now, Updated: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	var out bytes.Buffer
+	if err := runMigrateProfiles([]string{"--config", path}, &out); err != nil {
+		t.Fatal(err)
+	}
+	report := out.String()
+	if !strings.Contains(report, "rerun-skip  chat") || !strings.Contains(report, "conflict    plain") {
+		t.Fatalf("preview over an existing database = %s", report)
+	}
+	// The preview read the database and changed nothing.
+	rows := openProfiles(t, dataDir)
+	if len(rows) != 2 {
+		t.Fatalf("preview changed the saved profiles: %+v", rows)
+	}
+	plain, _ := profileByAPIName(rows, "plain")
+	if got := launchDoc(t, plain); got.Port != 9001 {
+		t.Fatalf("preview overwrote the panel profile: %+v", got)
+	}
+}
+
+func TestMigrateProfilesFailsOnDamagedDatabase(t *testing.T) {
+	path, dataDir := stageLegacyConfig(t)
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "opentambo.db"), []byte("this is not a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runMigrateProfiles([]string{"--config", path}, &bytes.Buffer{}); err == nil {
+		t.Fatal("preview over a damaged database must fail instead of guessing a state")
+	}
+	if err := runMigrateProfiles([]string{"--config", path, "--import"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("import over a damaged database must fail")
+	}
+}
+
+func TestMigrateProfilesRefusesDamagedBookkeeping(t *testing.T) {
+	path, dataDir := stageLegacyConfig(t)
+	db, err := store.Open(filepath.Join(dataDir, "opentambo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetMeta(db, store.ProfilesImportMarkerKey, "not json"); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	// Both modes must refuse to proceed on a marker they cannot read,
+	// never silently re-import over damaged bookkeeping.
+	if err := runMigrateProfiles([]string{"--config", path}, &bytes.Buffer{}); err == nil ||
+		!strings.Contains(err.Error(), "corrupt") {
+		t.Fatalf("preview over a corrupt marker = %v", err)
+	}
+	if err := runMigrateProfiles([]string{"--config", path, "--import"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("import over a corrupt marker must fail")
+	}
+
+	// And on saved profiles the store cannot read.
+	db, err = store.Open(filepath.Join(dataDir, "opentambo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO server_profiles
+		(id, api_name, model, spec_json, autostart, defaults_mode, created, updated)
+		VALUES ('rot', 'rot', 'm.gguf', '{}', 0, 'inherit', 'garbage', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if err := runMigrateProfiles([]string{"--config", path}, &bytes.Buffer{}); err == nil {
+		t.Fatal("preview must fail when saved profiles are unreadable")
+	}
+}
